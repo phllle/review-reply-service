@@ -55,3 +55,39 @@ test("buildCampaignReportEmail: singular grammar for one message", () => {
   assert.match(subject, /1 message out/);
   assert.match(text, /1 email sent/);
 });
+
+test("buildCampaignReportEmail: breaks down SMS failures when the send log has them", () => {
+  const { text, html } = buildCampaignReportEmail({
+    businessName: "Castle Nail Bar",
+    campaignLabel: "Black Friday campaign",
+    stats: { contactsTotal: 2380, emailSent: 0, smsSent: 1901, smsAttempted: 2150, smsFailed: 249 },
+    quota: { included: 10000, used: 1987, remaining: 8013 },
+    manageUrl: "https://replyr.pro/connected?accountId=x",
+    failureBreakdown: {
+      total: 249,
+      invalidOrLandline: 180,
+      optedOut: 41,
+      malformed: 0,
+      quota: 0,
+      notPro: 0,
+      featureDisabled: 0,
+      otherPermanent: 0,
+      transient: 28
+    }
+  });
+  assert.match(text, /249 SMS not sent: 180 invalid or landline numbers, 41 opted out, 28 other errors/);
+  assert.match(html, /249<\/strong> SMS not sent: 180 invalid or landline numbers, 41 opted out, 28 other errors/);
+  assert.doesNotMatch(text, /no quota left or send error/);
+});
+
+test("buildCampaignReportEmail: keeps the aggregate line when no breakdown is available", () => {
+  const { text } = buildCampaignReportEmail({
+    businessName: "X",
+    campaignLabel: "Promo",
+    stats: { contactsTotal: 10, emailSent: 0, smsSent: 7, smsAttempted: 10, smsFailed: 3 },
+    quota: null,
+    manageUrl: "u",
+    failureBreakdown: null
+  });
+  assert.match(text, /3 SMS not sent \(no quota left or send error\)/);
+});

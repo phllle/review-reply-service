@@ -6,6 +6,7 @@
 import * as db from "./db.js";
 import { getBusiness } from "./businesses.js";
 import { getCurrentMonthKey, getIncludedSmsForTier, normalizeProTier } from "./proPlan.js";
+import { recordCampaignSmsSend, categorizeSmsFailure, FAILURE_CATEGORIES } from "./campaignSendLog.js";
 
 function getTwilioEnv() {
   return {
@@ -74,7 +75,7 @@ export async function sendCampaignSms(toPhone, body, options = {}) {
   if (!to) throw new Error("Invalid or unsupported phone number (need 10 or 11 digits)");
   const twilio = (await import("twilio")).default;
   const client = twilio(accountSid, authToken);
-  await client.messages.create({
+  return client.messages.create({
     body: (body || "").slice(0, 1600),
     from: fromNumber,
     to
@@ -83,34 +84,66 @@ export async function sendCampaignSms(toPhone, body, options = {}) {
 
 /**
  * Pro campaign SMS: checks feature flag, reserves one segment under monthly cap (atomic), sends, rolls back count on Twilio failure.
+ * When logContext ({ campaignKind, campaignId?, contactId? }) is given, every
+ * attempt — sent, rejected by Twilio, or skipped locally — is recorded in the
+ * campaign send log (best-effort; logging never affects the send outcome).
  * @returns {Promise<boolean>} true if sent
  */
-export async function sendProCampaignSms(accountId, toPhone, body, logger = console) {
+export async function sendProCampaignSms(accountId, toPhone, body, logger = console, logContext = null) {
+  const record = (fields) =>
+    logContext
+      ? recordCampaignSmsSend(
+          {
+            accountId,
+            campaignKind: logContext.campaignKind,
+            campaignId: logContext.campaignId ?? null,
+            contactId: logContext.contactId ?? null,
+            phone: toPhone || null,
+            ...fields
+          },
+          logger
+        )
+      : Promise.resolve(false);
+  const recordSkip = (failureCategory, errorMessage) =>
+    record({ status: "failed", failureCategory, errorMessage });
+
   if (!db.useDb()) {
     logger?.warn?.({ accountId }, "Campaign SMS skipped: database required for quota");
+    await recordSkip(FAILURE_CATEGORIES.FEATURE_DISABLED, "Database required for campaign SMS quota");
     return false;
   }
   if (!isCampaignSmsFeatureEnabled()) {
     logger?.warn?.({ accountId }, "Campaign SMS skipped: set CAMPAIGN_SMS_ENABLED=true and Twilio env vars");
+    await recordSkip(FAILURE_CATEGORIES.FEATURE_DISABLED, "Campaign SMS feature not enabled");
     return false;
   }
   const business = await getBusiness(accountId);
-  if (!business?.isPro) return false;
+  if (!business?.isPro) {
+    await recordSkip(FAILURE_CATEGORIES.NOT_PRO, "Business is not on Replyr Pro");
+    return false;
+  }
   const monthKey = getCurrentMonthKey();
   const cap = getIncludedSmsForTier(normalizeProTier(business.proTier));
-  if (cap <= 0) return false;
+  if (cap <= 0) {
+    await recordSkip(FAILURE_CATEGORIES.QUOTA, "Plan includes no campaign SMS");
+    return false;
+  }
 
   const newCount = await db.incrementProSmsUsageIfUnderCap(accountId, monthKey, cap);
   if (newCount == null) {
     logger?.warn?.({ accountId, cap }, "Campaign SMS skipped: monthly SMS limit reached");
+    await recordSkip(FAILURE_CATEGORIES.QUOTA, "Monthly SMS limit reached");
     return false;
   }
 
   try {
-    await sendCampaignSms(toPhone, body, { bypassCampaignSmsEnabled: true });
+    const message = await sendCampaignSms(toPhone, body, { bypassCampaignSmsEnabled: true });
+    await record({ status: "sent", twilioSid: message?.sid || null });
     return true;
   } catch (err) {
     await db.decrementProSmsUsage(accountId, monthKey, 1);
+    const { category, errorCode, errorMessage } = categorizeSmsFailure(err, toPhone);
+    await record({ status: "failed", failureCategory: category, errorCode, errorMessage });
     throw err;
   }
 }

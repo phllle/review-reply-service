@@ -4,4 +4,5 @@ node_modules
 tokens.json
 auto-state.json
 businesses.json
+campaign-sends.json
 .claude/

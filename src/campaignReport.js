@@ -1,8 +1,10 @@
 /**
  * Post-campaign summary email to the business OWNER (transactional receipt for a
  * send they just triggered). Reports submitted stats — contacts reached, email
- * vs SMS counts, SMS segments used, monthly quota remaining. Delivery/cost stats
- * are intentionally out of scope (Twilio reports those asynchronously).
+ * vs SMS counts, SMS segments used, monthly quota remaining — plus, when the
+ * campaign send log has them, a breakdown of SMS failures by cause (invalid
+ * numbers, opt-outs, quota, ...). Delivery/cost stats are still out of scope
+ * (Twilio reports those asynchronously).
  *
  * Sent for discrete campaigns (event, one-off). Birthday is a continuous daily
  * automation, so its activity is summarized in the weekly digest instead.
@@ -23,14 +25,35 @@ function escapeHtml(s) {
 }
 
 /**
+ * Owner-friendly phrase for failure buckets from the campaign send log
+ * (bucketSendFailures in campaignSendLog.js). Returns "" when there is
+ * nothing to break down. Pure/testable.
+ */
+export function formatFailureBreakdown(b) {
+  if (!b || !(b.total > 0)) return "";
+  const parts = [];
+  if (b.invalidOrLandline > 0) parts.push(`${b.invalidOrLandline} invalid or landline number${b.invalidOrLandline === 1 ? "" : "s"}`);
+  if (b.optedOut > 0) parts.push(`${b.optedOut} opted out`);
+  if (b.malformed > 0) parts.push(`${b.malformed} bad phone number${b.malformed === 1 ? "" : "s"} on file`);
+  if (b.quota > 0) parts.push(`${b.quota} over the monthly SMS limit`);
+  if (b.notPro > 0) parts.push(`${b.notPro} skipped (not on Replyr Pro)`);
+  if (b.featureDisabled > 0) parts.push(`${b.featureDisabled} skipped (texting not enabled)`);
+  const other = (b.otherPermanent || 0) + (b.transient || 0);
+  if (other > 0) parts.push(`${other} other error${other === 1 ? "" : "s"}`);
+  return parts.join(", ");
+}
+
+/**
  * Build the campaign report email. Pure/testable.
- * @param {object} opts - { businessName, campaignLabel, stats, quota, manageUrl }
+ * @param {object} opts - { businessName, campaignLabel, stats, quota, manageUrl, failureBreakdown }
  *   stats: { contactsTotal, emailSent, smsSent, smsAttempted, smsFailed }
  *   quota: { included, used, remaining } | null (null when SMS not used/available)
+ *   failureBreakdown: buckets from bucketSendFailures() | null (null → plain aggregate line)
  */
-export function buildCampaignReportEmail({ businessName = "your business", campaignLabel = "Your campaign", stats, quota, manageUrl }) {
+export function buildCampaignReportEmail({ businessName = "your business", campaignLabel = "Your campaign", stats, quota, manageUrl, failureBreakdown = null }) {
   const s = stats || {};
   const subject = `${campaignLabel} sent — ${(s.emailSent || 0) + (s.smsSent || 0)} message${(s.emailSent || 0) + (s.smsSent || 0) === 1 ? "" : "s"} out`;
+  const breakdownText = formatFailureBreakdown(failureBreakdown);
 
   const lines = [
     `${campaignLabel} just went out for ${businessName}.`,
@@ -39,7 +62,11 @@ export function buildCampaignReportEmail({ businessName = "your business", campa
     `• ${s.smsSent || 0} SMS sent`
   ];
   if (s.smsFailed > 0) {
-    lines.push(`• ${s.smsFailed} SMS not sent (no quota left or send error)`);
+    lines.push(
+      breakdownText
+        ? `• ${s.smsFailed} SMS not sent: ${breakdownText}`
+        : `• ${s.smsFailed} SMS not sent (no quota left or send error)`
+    );
   }
   lines.push(`• ${s.contactsTotal || 0} contacts in your list`);
   if (quota) {
@@ -56,7 +83,10 @@ export function buildCampaignReportEmail({ businessName = "your business", campa
         quota.remaining <= 0 ? `<br><span style="color:#f5a55c;">Monthly SMS limit reached — resumes next month or on upgrade.</span>` : ""
       }</p>`
     : "";
-  const smsFailedHtml = s.smsFailed > 0 ? `<li><strong>${s.smsFailed}</strong> SMS not sent (no quota left or send error)</li>` : "";
+  const smsFailedHtml =
+    s.smsFailed > 0
+      ? `<li><strong>${s.smsFailed}</strong> SMS not sent${breakdownText ? `: ${escapeHtml(breakdownText)}` : " (no quota left or send error)"}</li>`
+      : "";
   const html = `
 <div style="max-width:520px;margin:0 auto;font-family:-apple-system,system-ui,sans-serif;background:#0f0f11;color:#f0ede8;padding:28px 24px;border-radius:16px;">
   <div style="font-size:15px;font-weight:700;margin-bottom:18px;">💬 Replyr</div>
@@ -88,9 +118,9 @@ async function sendOwnerEmail({ to, subject, text, html }) {
 /**
  * Send a post-campaign report to the owner. Best-effort: logs and swallows on
  * failure so a report problem never breaks the campaign send path.
- * @param {object} opts - { business, campaignLabel, stats, logger }
+ * @param {object} opts - { business, campaignLabel, stats, failureBreakdown, logger }
  */
-export async function sendCampaignReport({ business, campaignLabel, stats, logger = console }) {
+export async function sendCampaignReport({ business, campaignLabel, stats, failureBreakdown = null, logger = console }) {
   try {
     const ownerEmail = (business?.notificationEmail || "").trim();
     if (!ownerEmail || !RESEND_API_KEY) return { sent: false, reason: "no-email-or-resend" };
@@ -110,7 +140,8 @@ export async function sendCampaignReport({ business, campaignLabel, stats, logge
       campaignLabel,
       stats,
       quota,
-      manageUrl
+      manageUrl,
+      failureBreakdown
     });
     await sendOwnerEmail({ to: ownerEmail, subject, text, html });
     logger?.info?.({ accountId: business.accountId, campaignLabel }, "Campaign report sent");
