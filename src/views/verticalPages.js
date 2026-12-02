@@ -56,6 +56,8 @@ export const VERTICALS = {
     title: "Google Review Replies for Dentists | Replyr",
     meta: "Replyr answers patient reviews on Google automatically, in your practice's voice. Preview low-star replies before they post. Free 30-day trial.",
     h1: "Every patient review, answered — without front-desk time",
+    proIntro:
+      "Replyr Pro works with the patient list you already have — birthday messages, recall reminders, and review requests that help keep the schedule full.",
     proof: NORTHSTAR_PROOF,
     proofNote: null,
     faqs: [
@@ -79,6 +81,8 @@ export const VERTICALS = {
     title: "Google Review Replies for Restaurants | Replyr",
     meta: "Every guest review answered automatically, in your voice, posted as the owner. Free 30-day trial, no credit card. Then $19/mo.",
     h1: "Every guest review answered before your next service",
+    proIntro:
+      "Replyr Pro works with the guest list you already have — birthday treats, event nights, and review requests that help fill tables on slow nights.",
     proof: CASTLE_PROOF,
     // Kit §6 item 4: no restaurant proof exchange exists yet, so the Castle
     // Nail Bar example runs with honest framing until a real one lands.
@@ -101,6 +105,8 @@ export const VERTICALS = {
     title: "Google Review Replies for Salons & Spas | Replyr",
     meta: "Replyr answers every Google review for your salon automatically. See real replies written for Castle Nail Bar. Free 30-day trial.",
     h1: "Every client review answered between appointments",
+    proIntro:
+      "Replyr Pro works with the client list you already have — birthday treats, last-minute openings, and review requests that help fill chairs on slow days.",
     proof: CASTLE_PROOF,
     proofNote: null,
     faqs: [
@@ -151,6 +157,25 @@ function stepsBlock() {
   </section>`;
 }
 
+function proBlock(vertical) {
+  const items = [
+    ["Campaigns, handled", "Birthday, event, and one-off messages by SMS and email. You pick the message and the offer; Replyr sends it to your list."],
+    ["Text your customers", "Send an SMS straight to your customer list — a slow-day opening, a new service, a quick reminder."],
+    ["Review requests by SMS", "After a visit, Replyr texts a Google review link, so happy customers actually leave the review."],
+    ["QR review cards", "Printable cards for your counter or front desk — customers scan the code and land on your review page."]
+  ];
+  return `<section class="pro" aria-label="Replyr Pro">
+    <h2>Take it further with <em>Replyr Pro</em></h2>
+    <p class="pro-intro">${escapeHtml(vertical.proIntro)}</p>
+    <div class="pro-grid">
+      ${items
+        .map(([h, p]) => `<div class="pro-item"><h3>${escapeHtml(h)}</h3><p>${escapeHtml(p)}</p></div>`)
+        .join("\n      ")}
+    </div>
+    <p class="pro-price">Replyr Pro from <strong>$39/mo</strong>, on top of Replyr. Add it anytime — replies keep running either way.</p>
+  </section>`;
+}
+
 const PAGE_CSS = `
   :root { --bg: #0f0f11; --surface: #17171a; --surface2: #1e1e22; --border: rgba(255,255,255,0.07); --accent: #4a9eff; --accent2: #7c6af7; --text: #f0ede8; --muted: #8b8a92; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -188,6 +213,17 @@ const PAGE_CSS = `
   .connect-step-num { width: 28px; height: 28px; border-radius: 50%; background: rgba(74,158,255,0.14); color: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; margin-bottom: 10px; }
   .connect-step h3 { font-size: 14px; font-weight: 700; margin-bottom: 5px; }
   .connect-step p { font-size: 13px; color: var(--muted); line-height: 1.6; }
+  .pro { margin-bottom: 64px; }
+  .pro h2 { font-family: 'Fraunces', serif; font-size: 26px; font-weight: 400; text-align: center; margin-bottom: 12px; }
+  .pro h2 em { font-style: italic; color: var(--accent); }
+  .pro-intro { text-align: center; color: var(--muted); font-size: 14.5px; line-height: 1.65; max-width: 540px; margin: 0 auto 24px; }
+  .pro-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 640px) { .pro-grid { grid-template-columns: 1fr; } }
+  .pro-item { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 18px 20px; }
+  .pro-item h3 { font-size: 14px; font-weight: 700; margin-bottom: 5px; }
+  .pro-item p { font-size: 13px; color: var(--muted); line-height: 1.6; }
+  .pro-price { text-align: center; margin-top: 20px; font-size: 13.5px; color: var(--muted); }
+  .pro-price strong { color: var(--text); }
   .faq { max-width: 640px; margin: 0 auto 64px; }
   .faq h2 { font-family: 'Fraunces', serif; font-size: 26px; font-weight: 400; text-align: center; margin-bottom: 24px; }
   .faq details { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 0 18px; margin-bottom: 10px; }
@@ -257,6 +293,7 @@ ${metaPixelHeadHtml()}
   ${proofBlock(v)}
   <div class="mid-cta">${connectCta()}</div>
   ${stepsBlock()}
+  ${proBlock(v)}
   <section class="faq" aria-label="Frequently asked questions">
     <h2>Questions, answered</h2>
     ${faqHtml}
