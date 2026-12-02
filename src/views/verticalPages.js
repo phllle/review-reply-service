@@ -6,9 +6,9 @@
  * (with the §13 Fix 1 expectation line under it), a real proof exchange,
  * the "What happens when you connect" 3-step block, a Replyr Pro section
  * (campaigns, SMS, review requests, QR cards — from $39/mo), vertical FAQs,
- * the pricing strip, and a minimal footer. The Google tag + /analytics.js load
- * in the head (via googleTagHeadHtml), so click-ID capture and
- * connect_click work exactly as on the homepage.
+ * the pricing strip, and a minimal footer. The Google tag, Meta pixel and
+ * /analytics.js load in the head (via googleTagHeadHtml/metaPixelHeadHtml),
+ * so click-ID capture and connect_click work exactly as on the homepage.
  *
  * NOTE on routes: the kit's §11 table suggests /dental, /restaurants,
  * /salons slugs; the build brief specifies /for/<vertical>, which is what
@@ -16,6 +16,7 @@
  */
 
 import { googleTagHeadHtml } from "../analytics.js";
+import { metaPixelHeadHtml } from "../metaPixel.js";
 import { escapeHtml } from "./shell.js";
 
 const SUBHEAD =
@@ -269,6 +270,7 @@ export function verticalPageHtml(key) {
 <meta property="og:description" content="${escapeHtml(v.meta)}">
 <meta property="og:url" content="${canonical}">
 ${googleTagHeadHtml()}
+${metaPixelHeadHtml()}
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,300;0,400;0,600;1,300&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
