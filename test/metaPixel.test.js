@@ -4,6 +4,7 @@ import fs from "node:fs";
 import {
   getMetaPixelId,
   isMetaPixelEnabled,
+  metaPixelBootstrapJs,
   metaPixelHeadHtml
 } from "../src/metaPixel.js";
 
@@ -36,25 +37,41 @@ test("metaPixelHeadHtml: nothing renders when the pixel is not configured", () =
   assert.equal(metaPixelHeadHtml({ META_PIXEL_ID: "bogus" }), "");
 });
 
-test("metaPixelHeadHtml: base code loads paused — consent revoked before init", () => {
+test("metaPixelHeadHtml: external bootstrap tag only — no inline code (CSP)", () => {
   const html = metaPixelHeadHtml(ENV);
-  assert.ok(html.includes("window.REPLYR_META_PIXEL_ID = '123456789012345'"));
-  assert.ok(html.includes("https://connect.facebook.net/en_US/fbevents.js"));
-  assert.ok(html.includes("fbq('init', '123456789012345')"));
-  const revokeAt = html.indexOf("fbq('consent', 'revoke')");
-  const initAt = html.indexOf("fbq('init'");
+  // Production CSP (script-src 'self') blocks inline scripts, so the head
+  // snippet must be a same-origin external tag; the base code itself is
+  // served from /meta-pixel-bootstrap.js (see metaPixelBootstrapJs).
+  assert.ok(html.includes('<script src="/meta-pixel-bootstrap.js"></script>'));
+  assert.ok(!html.includes("fbq("));
+  assert.ok(!html.includes("REPLYR_META_PIXEL_ID"));
+});
+
+test("metaPixelBootstrapJs: nothing served when the pixel is not configured", () => {
+  assert.equal(metaPixelBootstrapJs({}), null);
+  assert.equal(metaPixelBootstrapJs({ META_PIXEL_ID: "" }), null);
+  assert.equal(metaPixelBootstrapJs({ META_PIXEL_ID: "bogus" }), null);
+});
+
+test("metaPixelBootstrapJs: base code loads paused — consent revoked before init", () => {
+  const js = metaPixelBootstrapJs(ENV);
+  assert.ok(js.includes("window.REPLYR_META_PIXEL_ID = '123456789012345'"));
+  assert.ok(js.includes("https://connect.facebook.net/en_US/fbevents.js"));
+  assert.ok(js.includes("fbq('init', '123456789012345')"));
+  const revokeAt = js.indexOf("fbq('consent', 'revoke')");
+  const initAt = js.indexOf("fbq('init'");
   assert.ok(revokeAt !== -1, "consent revoke call present");
   assert.ok(revokeAt < initAt, "revoke must run before init so no fire precedes consent");
 });
 
-test("metaPixelHeadHtml: no event fires from the head snippet itself", () => {
-  const html = metaPixelHeadHtml(ENV);
+test("metaPixelBootstrapJs: no event fires from the bootstrap itself", () => {
+  const js = metaPixelBootstrapJs(ENV);
   // PageView is fired by public/analytics.js after the consent grant, and
   // the stock <noscript> image pixel is omitted — it would fire with no
   // consent at all.
-  assert.ok(!html.includes("fbq('track'"));
-  assert.ok(!html.includes("<noscript"));
-  assert.ok(!html.includes("facebook.com/tr"));
+  assert.ok(!js.includes("fbq('track'"));
+  assert.ok(!js.includes("<noscript"));
+  assert.ok(!js.includes("facebook.com/tr"));
 });
 
 test("metaPixelHeadHtml: shared client script loads only when GA does not provide it", () => {
@@ -94,6 +111,9 @@ test("events: StartTrial is consumed from the post-connect page's flag", () => {
 });
 
 test("trial wiring: /welcome flags StartTrial at parity with the GA backup event", () => {
+  // The flag + backup event now live in the /welcome-trial.js route body
+  // (externalized — the inline version was blocked by CSP in production),
+  // with the same content the inline <script> used to carry.
   assert.ok(
     indexSource.includes(
       'window.REPLYR_META_START_TRIAL = { value: 19, currency: "USD", eventID: ${JSON.stringify(accountId)} };'
@@ -103,6 +123,12 @@ test("trial wiring: /welcome flags StartTrial at parity with the GA backup event
   assert.ok(
     indexSource.includes(
       'window.gtag("event", "trial_start", { event_id: ${JSON.stringify(accountId)}, value: 19, currency: "USD" });'
+    )
+  );
+  // And /welcome loads it as an external script, not an inline block.
+  assert.ok(
+    indexSource.includes(
+      '<script src="/welcome-trial.js?accountId=${encodeURIComponent(accountId)}"></script>'
     )
   );
 });
