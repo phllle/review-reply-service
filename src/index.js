@@ -63,8 +63,8 @@ import {
   getProTierFromSubscription as proTierFromSub
 } from "./stripePricing.js";
 import { verifyCancelToken, previewUntilFrom, effectiveAutoReplyMode } from "./replyDelay.js";
-import { googleTagHeadHtml } from "./analytics.js";
-import { metaPixelHeadHtml } from "./metaPixel.js";
+import { googleTagHeadHtml, googleTagBootstrapJs } from "./analytics.js";
+import { metaPixelHeadHtml, metaPixelBootstrapJs } from "./metaPixel.js";
 import { attributionFromRequest } from "./attribution.js";
 import { fireTrialStart, fireSubscriptionPaid } from "./gaEvents.js";
 import { sendWelcomeEmail } from "./onboardingEmails.js";
@@ -279,7 +279,51 @@ const corsOptions = {
 };
 
 app.use(sentry.requestHandler());
-app.use(helmet());
+// CSP: helmet defaults, plus ONLY the hosts the Google tag and the Meta
+// pixel need to load and report (both tags shipped in PRs #110/#115 but
+// could never fire client-side under the bare defaults — script-src
+// 'self' blocked their hosts, and there was no connect-src beyond
+// 'self' for their beacons). The tags' own bootstrap code is NOT inline:
+// it is served same-origin from /ga-bootstrap.js and
+// /meta-pixel-bootstrap.js (see src/analytics.js / src/metaPixel.js), so
+// script-src needs no 'unsafe-inline'. Directives not listed here keep
+// helmet's defaults.
+//   script-src:  gtag.js (googletagmanager.com; GA4 can also serve it
+//                from google-analytics.com) and fbevents.js
+//                (connect.facebook.net, inserted by the pixel stub).
+//   connect-src: GA collect endpoints incl. the regional hosts
+//                (regionN.google-analytics.com) the tag posts hits to,
+//                plus Meta event posts to facebook.com.
+//   img-src:     the same vendors' beacon/pixel images (defaults
+//                'self' + data: preserved).
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      scriptSrc: [
+        "'self'",
+        "https://www.googletagmanager.com",
+        "https://www.google-analytics.com",
+        "https://connect.facebook.net"
+      ],
+      connectSrc: [
+        "'self'",
+        "https://www.google-analytics.com",
+        "https://*.google-analytics.com",
+        "https://www.googletagmanager.com",
+        "https://connect.facebook.net",
+        "https://www.facebook.com"
+      ],
+      imgSrc: [
+        "'self'",
+        "data:",
+        "https://www.google-analytics.com",
+        "https://*.google-analytics.com",
+        "https://www.googletagmanager.com",
+        "https://www.facebook.com"
+      ]
+    }
+  }
+}));
 app.use(cors(corsOptions));
 app.use(pinoHttp({ logger }));
 
@@ -847,6 +891,43 @@ app.post("/create-checkout-session", aiCampaignLimiter, async (req, res, next) =
     req.log?.error(err, "Create checkout session failed");
     next(err);
   }
+});
+
+// Analytics bootstrap scripts. The GA tag / Meta pixel bootstrap code
+// cannot be inlined in page heads (helmet's script-src 'self' blocks
+// inline scripts), so the head snippets emit same-origin external tags
+// and these routes serve the actual code — generated per-request from
+// the env config, no-store so an ID change takes effect immediately.
+// When the corresponding ID is unset the route 404s (and no page
+// references it: the head snippets render nothing either).
+app.get("/ga-bootstrap.js", (req, res) => {
+  const js = googleTagBootstrapJs();
+  if (js === null) return res.status(404).type("text/plain").send("Not found");
+  res.set("Content-Type", "text/javascript; charset=utf-8");
+  res.set("Cache-Control", "no-store");
+  res.send(js);
+});
+app.get("/meta-pixel-bootstrap.js", (req, res) => {
+  const js = metaPixelBootstrapJs();
+  if (js === null) return res.status(404).type("text/plain").send("Not found");
+  res.set("Content-Type", "text/javascript; charset=utf-8");
+  res.set("Cache-Control", "no-store");
+  res.send(js);
+});
+// The /welcome page's trial_start wiring (Meta StartTrial flag + GA
+// backup event), externalized for the same CSP reason — it used to be an
+// inline <script> on /welcome and was silently blocked in production.
+// The accountId is JSON-encoded exactly as the inline version did; it is
+// a public identifier (it already travels in /welcome's own URL).
+app.get("/welcome-trial.js", (req, res) => {
+  const accountId = (req.query.accountId && String(req.query.accountId).trim()) || "";
+  res.set("Content-Type", "text/javascript; charset=utf-8");
+  res.set("Cache-Control", "no-store");
+  res.send(`window.REPLYR_META_START_TRIAL = { value: 19, currency: "USD", eventID: ${JSON.stringify(accountId)} };
+if (typeof window.gtag === "function") {
+  window.gtag("event", "trial_start", { event_id: ${JSON.stringify(accountId)}, value: 19, currency: "USD" });
+}
+`);
 });
 
 // Signup/landing page – connect with Google (dark theme, blue accent; see src/views/signup.html)
@@ -2487,12 +2568,7 @@ ${metaPixelHeadHtml()}
     ${choiceNote}
   </main>
 </div>
-<script>
-window.REPLYR_META_START_TRIAL = { value: 19, currency: "USD", eventID: ${JSON.stringify(accountId)} };
-if (typeof window.gtag === "function") {
-  window.gtag("event", "trial_start", { event_id: ${JSON.stringify(accountId)}, value: 19, currency: "USD" });
-}
-</script>
+<script src="/welcome-trial.js?accountId=${encodeURIComponent(accountId)}"></script>
 </body>
 </html>`);
   } catch (err) {
