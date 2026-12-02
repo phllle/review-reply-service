@@ -398,6 +398,28 @@ async function initSchema() {
       PRIMARY KEY (account_id, month_key)
     );
   `);
+  // Per-recipient campaign SMS send log: one row per attempted send so a
+  // campaign's failures can be broken down by Twilio error code / category
+  // (and, later, retried). campaign_id is the one-off campaign id, or
+  // "<event_key>:<event_year>" for event campaigns; NULL for birthday sends.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS pro_campaign_sends (
+      id BIGSERIAL PRIMARY KEY,
+      account_id TEXT NOT NULL,
+      campaign_kind TEXT NOT NULL,
+      campaign_id TEXT,
+      contact_id BIGINT,
+      phone TEXT,
+      status TEXT NOT NULL,
+      twilio_sid TEXT,
+      error_code INTEGER,
+      error_message TEXT,
+      failure_category TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_pro_campaign_sends_lookup
+      ON pro_campaign_sends(account_id, campaign_kind, campaign_id, created_at);
+  `);
   // OAuth CSRF state — persisted so it survives restarts / multiple replicas.
   await client.query(`
     CREATE TABLE IF NOT EXISTS oauth_states (
@@ -970,12 +992,13 @@ export async function markProOneOffCampaignSent(id) {
 // --- Pro contacts for sending (have email and/or phone, not unsubscribed) ---
 export async function getProContactsForSending(accountId) {
   const res = await getPool().query(
-    `SELECT email, first_name, birthday, phone FROM pro_contacts
+    `SELECT id, email, first_name, birthday, phone FROM pro_contacts
      WHERE account_id = $1 AND unsubscribed_at IS NULL
        AND ((email IS NOT NULL AND TRIM(email) != '') OR (phone IS NOT NULL AND TRIM(phone) != ''))`,
     [accountId]
   );
   return res.rows.map((r) => ({
+    id: r.id ?? null,
     email: r.email ? String(r.email).trim() || null : null,
     firstName: r.first_name ?? "",
     birthday: r.birthday ?? "",
@@ -1037,6 +1060,80 @@ export async function decrementProSmsUsage(accountId, monthKey, amount = 1) {
     [accountId, monthKey, dec]
   );
   return getProSmsUsage(accountId, monthKey);
+}
+
+// --- Pro campaign SMS send log (per-recipient results) ---
+
+function rowToCampaignSend(row) {
+  if (!row) return null;
+  return {
+    id: row.id ?? null,
+    accountId: row.account_id,
+    campaignKind: row.campaign_kind,
+    campaignId: row.campaign_id ?? null,
+    contactId: row.contact_id ?? null,
+    phone: row.phone ?? null,
+    status: row.status,
+    twilioSid: row.twilio_sid ?? null,
+    errorCode: row.error_code ?? null,
+    errorMessage: row.error_message ?? null,
+    failureCategory: row.failure_category ?? null,
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : null
+  };
+}
+
+/** Append one per-recipient campaign SMS result row. */
+export async function insertProCampaignSend({
+  accountId,
+  campaignKind,
+  campaignId = null,
+  contactId = null,
+  phone = null,
+  status,
+  twilioSid = null,
+  errorCode = null,
+  errorMessage = null,
+  failureCategory = null
+}) {
+  const res = await getPool().query(
+    `INSERT INTO pro_campaign_sends
+       (account_id, campaign_kind, campaign_id, contact_id, phone, status, twilio_sid, error_code, error_message, failure_category)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     RETURNING id, account_id, campaign_kind, campaign_id, contact_id, phone, status, twilio_sid, error_code, error_message, failure_category, created_at`,
+    [
+      accountId,
+      campaignKind,
+      campaignId != null ? String(campaignId) : null,
+      contactId != null ? Number(contactId) : null,
+      phone || null,
+      status,
+      twilioSid || null,
+      errorCode != null ? Number(errorCode) : null,
+      errorMessage ? String(errorMessage).slice(0, 500) : null,
+      failureCategory || null
+    ]
+  );
+  return rowToCampaignSend(res.rows[0]);
+}
+
+/**
+ * Send-log rows for one campaign run: matching account + kind (+ id when
+ * given), created at or after `since` (ISO string / Date) when given.
+ */
+export async function getProCampaignSends({ accountId, campaignKind, campaignId = null, since = null }) {
+  const params = [accountId, campaignKind];
+  let sql = "SELECT id, account_id, campaign_kind, campaign_id, contact_id, phone, status, twilio_sid, error_code, error_message, failure_category, created_at FROM pro_campaign_sends WHERE account_id = $1 AND campaign_kind = $2";
+  if (campaignId != null) {
+    params.push(String(campaignId));
+    sql += ` AND campaign_id = $${params.length}`;
+  }
+  if (since) {
+    params.push(since instanceof Date ? since.toISOString() : since);
+    sql += ` AND created_at >= $${params.length}`;
+  }
+  sql += " ORDER BY id ASC";
+  const res = await getPool().query(sql, params);
+  return res.rows.map(rowToCampaignSend);
 }
 
 // --- Pending replies (auto-reply preview/delay mode) ---

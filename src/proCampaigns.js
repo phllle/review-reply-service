@@ -6,6 +6,7 @@
 import * as db from "./db.js";
 import { sendCampaignEmail } from "./campaignEmail.js";
 import { sendCampaignSms, sendProCampaignSms, isCampaignSmsFeatureEnabled, isSmsConfigured } from "./campaignSms.js";
+import { getCampaignFailureBreakdown } from "./campaignSendLog.js";
 import { getBusiness } from "./businesses.js";
 import { sendCampaignReport } from "./campaignReport.js";
 
@@ -253,7 +254,11 @@ export async function sendBirthdayCampaignsForAccount(accountId, logger = consol
         const footer = " Reply STOP to opt out.";
         const fullSmsBody = toSmsFriendly(formatBodyForSms(body), 160) + footer;
         try {
-          const ok = await sendProCampaignSms(accountId, c.phone, fullSmsBody, logger);
+          const ok = await sendProCampaignSms(accountId, c.phone, fullSmsBody, logger, {
+            campaignKind: "birthday",
+            campaignId: null,
+            contactId: c.id ?? null
+          });
           if (ok) {
             sent++;
             logger?.info?.({ accountId, phone: c.phone }, "Birthday SMS sent");
@@ -287,6 +292,8 @@ export async function sendEventCampaignForAccount(accountId, eventKey, eventYear
   const replyTo = business.contact?.match(/\S+@\S+/) ? business.contact : undefined;
   const body = (campaign.messageText || "").replace(/\{\{offer\}\}/gi, campaign.offerText || "");
   const subject = `${businessName} – ${eventName}`;
+  const campaignId = `${eventKey}:${eventYear}`;
+  const runStartedAt = new Date();
   let sent = 0;
   const stats = { contactsTotal: contacts.length, emailSent: 0, smsSent: 0, smsAttempted: 0, smsFailed: 0 };
   const sendEmail = campaign.sendEmail !== false;
@@ -304,7 +311,11 @@ export async function sendEventCampaignForAccount(accountId, eventKey, eventYear
         stats.smsAttempted++;
         const smsBody = toSmsFriendly(formatBodyForSms(personalized), 160) + footer;
         try {
-          const ok = await sendProCampaignSms(accountId, c.phone, smsBody, logger);
+          const ok = await sendProCampaignSms(accountId, c.phone, smsBody, logger, {
+            campaignKind: "event",
+            campaignId,
+            contactId: c.id ?? null
+          });
           if (ok) {
             sent++;
             stats.smsSent++;
@@ -323,7 +334,10 @@ export async function sendEventCampaignForAccount(accountId, eventKey, eventYear
   }
   await db.markProEventCampaignSent(accountId, eventKey, eventYear);
   logger?.info?.({ accountId, eventKey, sent }, "Event campaign sent");
-  await sendCampaignReport({ business, campaignLabel: `${eventName} campaign`, stats, logger });
+  const failureBreakdown = stats.smsFailed > 0
+    ? await getCampaignFailureBreakdown({ accountId, campaignKind: "event", campaignId, since: runStartedAt }, logger)
+    : null;
+  await sendCampaignReport({ business, campaignLabel: `${eventName} campaign`, stats, failureBreakdown, logger });
   return { sent };
 }
 
@@ -410,6 +424,8 @@ export async function sendOneOffCampaign(id, accountId, subject, body, logger = 
   const sendEmail = campaignRow.send_email !== false;
   const sendSms = campaignRow.send_sms !== false && isCampaignSmsFeatureEnabled();
   const footer = " Reply STOP to opt out.";
+  const campaignId = id != null ? String(id) : null;
+  const runStartedAt = new Date();
   let sent = 0;
   const stats = { contactsTotal: contacts.length, emailSent: 0, smsSent: 0, smsAttempted: 0, smsFailed: 0 };
   for (const c of contacts) {
@@ -424,7 +440,11 @@ export async function sendOneOffCampaign(id, accountId, subject, body, logger = 
         stats.smsAttempted++;
         const smsBody = toSmsFriendly(formatBodyForSms(personalized), 160) + footer;
         try {
-          const ok = await sendProCampaignSms(accountId, c.phone, smsBody, logger);
+          const ok = await sendProCampaignSms(accountId, c.phone, smsBody, logger, {
+            campaignKind: "one_off",
+            campaignId,
+            contactId: c.id ?? null
+          });
           if (ok) {
             sent++;
             stats.smsSent++;
@@ -443,6 +463,9 @@ export async function sendOneOffCampaign(id, accountId, subject, body, logger = 
   }
   await db.markProOneOffCampaignSent(id);
   logger?.info?.({ accountId, id, sent }, "One-off campaign sent");
-  await sendCampaignReport({ business, campaignLabel: subject ? `Promo "${subject}"` : "One-off promo", stats, logger });
+  const failureBreakdown = stats.smsFailed > 0
+    ? await getCampaignFailureBreakdown({ accountId, campaignKind: "one_off", campaignId, since: runStartedAt }, logger)
+    : null;
+  await sendCampaignReport({ business, campaignLabel: subject ? `Promo "${subject}"` : "One-off promo", stats, failureBreakdown, logger });
   return { sent };
 }
