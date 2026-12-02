@@ -1485,6 +1485,7 @@ app.get("/subscribe", (req, res) => {  const subscribeUrl = process.env.SUBSCRIB
         <li>Upload customer CSV (email, name, birthday, phone)</li>
         <li>Automated birthday, event, and one-off campaigns</li>
         <li>Review requests after a visit (SMS, from your monthly allotment)</li>
+        <li>Printable <strong>QR review cards</strong> for your counter</li>
         <li>Includes up to <strong>500 SMS / month</strong></li>
         <li>Best for <strong>under 1,000 contacts</strong></li>
       </ul>
