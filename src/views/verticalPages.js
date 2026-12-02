@@ -4,9 +4,8 @@
  *
  * Each page: message-matched H1, the kit subhead, the identical Connect CTA
  * (with the §13 Fix 1 expectation line under it), a real proof exchange,
- * the "What happens when you connect" 3-step block, a Replyr Pro section
- * (campaigns, SMS, review requests, QR cards — from $39/mo), vertical FAQs,
- * the pricing strip, and a minimal footer. The Google tag, Meta pixel and
+ * the "What happens when you connect" 3-step block, vertical FAQs, the
+ * pricing strip, and a minimal footer. The Google tag, Meta pixel and
  * /analytics.js load in the head (via googleTagHeadHtml/metaPixelHeadHtml),
  * so click-ID capture and connect_click work exactly as on the homepage.
  *
