@@ -64,6 +64,7 @@ import {
 } from "./stripePricing.js";
 import { verifyCancelToken, previewUntilFrom, effectiveAutoReplyMode } from "./replyDelay.js";
 import { googleTagHeadHtml } from "./analytics.js";
+import { metaPixelHeadHtml } from "./metaPixel.js";
 import { attributionFromRequest } from "./attribution.js";
 import { fireTrialStart, fireSubscriptionPaid } from "./gaEvents.js";
 import { sendWelcomeEmail } from "./onboardingEmails.js";
@@ -849,11 +850,12 @@ app.post("/create-checkout-session", aiCampaignLimiter, async (req, res, next) =
 });
 
 // Signup/landing page – connect with Google (dark theme, blue accent; see src/views/signup.html)
-// The Google tag snippet is injected at serve time so it can be driven by
-// GA_MEASUREMENT_ID (empty string — nothing injected — when GA is unset).
+// The Google tag and Meta pixel snippets are injected at serve time so they
+// can be driven by GA_MEASUREMENT_ID / META_PIXEL_ID (empty string — nothing
+// injected — when unset).
 function signupPageHtml() {
   const html = fs.readFileSync(path.join(__dirname, "views", "signup.html"), "utf8");
-  const tag = googleTagHeadHtml();
+  const tag = [googleTagHeadHtml(), metaPixelHeadHtml()].filter(Boolean).join("\n");
   if (!tag) return html;
   return html.replace("</head>", `${tag}\n</head>`);
 }
@@ -1372,6 +1374,7 @@ app.get("/subscribe", (req, res) => {  const subscribeUrl = process.env.SUBSCRIB
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Subscribe – Replyr</title>
   ${googleTagHeadHtml()}
+  ${metaPixelHeadHtml()}
   <meta name="description" content="Choose a Replyr plan. Keep auto-replies to your Google reviews after your 30-day free trial — from $19/month. Cancel anytime.">
   <link rel="canonical" href="https://replyr.pro/subscribe">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -2406,7 +2409,10 @@ app.post("/auth/choose-location", authRouteLimiter, express.urlencoded({ extende
 // before the dashboard: preview mode is on for the first 7 days, and the
 // owner makes one explicit choice — keep it, or turn it off. Also carries
 // the client-side backup of the trial_start event (same event_id as the
-// server-side fire in the OAuth callback, so GA4 deduplicates the pair).
+// server-side fire in the OAuth callback, so GA4 deduplicates the pair),
+// and flags the Meta StartTrial equivalent for public/analytics.js to
+// fire once consent is granted (Meta events can't precede consent, so
+// unlike the gtag backup it is not fired inline here).
 app.get("/welcome", async (req, res, next) => {
   try {
     const accountId = (req.query.accountId && String(req.query.accountId).trim()) || "";
@@ -2438,6 +2444,7 @@ app.get("/welcome", async (req, res, next) => {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Replyr – You're connected</title>
 ${googleTagHeadHtml()}
+${metaPixelHeadHtml()}
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -2480,6 +2487,7 @@ ${googleTagHeadHtml()}
   </main>
 </div>
 <script>
+window.REPLYR_META_START_TRIAL = { value: 19, currency: "USD", eventID: ${JSON.stringify(accountId)} };
 if (typeof window.gtag === "function") {
   window.gtag("event", "trial_start", { event_id: ${JSON.stringify(accountId)}, value: 19, currency: "USD" });
 }

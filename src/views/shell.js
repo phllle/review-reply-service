@@ -4,6 +4,7 @@
  */
 
 import { googleTagHeadHtml } from "../analytics.js";
+import { metaPixelHeadHtml } from "../metaPixel.js";
 
 export function escapeHtml(s) {
   const d = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
@@ -28,6 +29,7 @@ export function darkShellHtml({ title, bodyHtml, narrow = false, description = "
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>${escapeHtml(title)}</title>
 ${googleTagHeadHtml()}
+${metaPixelHeadHtml()}
 ${descMeta}
 ${canonicalMeta}
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">

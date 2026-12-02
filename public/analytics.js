@@ -1,6 +1,7 @@
 /*
- * Replyr marketing analytics (loaded only when GA_MEASUREMENT_ID is set —
- * see src/analytics.js). Three jobs:
+ * Replyr marketing analytics (loaded when GA_MEASUREMENT_ID or
+ * META_PIXEL_ID is set — see src/analytics.js and src/metaPixel.js).
+ * Four jobs:
  *
  * 1. Attribution capture (kit §7 step 2): first-touch gclid/UTMs from the
  *    landing URL into a first-party cookie + localStorage (90 days), so the
@@ -9,14 +10,23 @@
  *    (the latest ad click is the one a signup belongs to).
  * 2. Consent Mode v2 banner: defaults are denied (set in the head snippet);
  *    Accept upgrades consent, Decline keeps it denied. Choice is stored in
- *    a cookie so the banner shows once.
+ *    a cookie so the banner shows once. The same choice also drives the
+ *    Meta pixel (job 4).
  * 3. Connect CTA: fires the `connect_click` GA event and pre-frames the
  *    Google OAuth consent screen (kit §6) with a one-line note before
  *    redirecting — unexplained permission screens are the #1 abandonment
  *    point in this flow.
+ * 4. Meta pixel consent + events: the pixel loads paused (consent revoked
+ *    in the head snippet); the banner choice grants/revokes it here, and
+ *    PageView — plus StartTrial on the post-connect page, which flags it
+ *    via window.REPLYR_META_START_TRIAL — fire only after a grant, so no
+ *    Meta event can precede the visitor's choice.
  */
 (function () {
   var GA_ID = window.REPLYR_GA_ID || null;
+  var META_PIXEL_ID = window.REPLYR_META_PIXEL_ID || null;
+  var metaPageViewSent = false;
+  var metaTrialStartSent = false;
   var ATTR_COOKIE = "replyr_attr";
   var CONSENT_COOKIE = "replyr_consent";
   var ATTR_DAYS = 90;
@@ -96,14 +106,43 @@
 
   // --- 2. Consent banner -------------------------------------------------------
   function applyConsent(granted) {
-    if (typeof window.gtag !== "function") return;
     var value = granted ? "granted" : "denied";
-    window.gtag("consent", "update", {
-      ad_storage: value,
-      analytics_storage: value,
-      ad_user_data: value,
-      ad_personalization: value
-    });
+    if (typeof window.gtag === "function") {
+      window.gtag("consent", "update", {
+        ad_storage: value,
+        analytics_storage: value,
+        ad_user_data: value,
+        ad_personalization: value
+      });
+    }
+    applyMetaConsent(granted);
+  }
+
+  // Meta pixel (job 4): the head snippet loads the pixel paused —
+  // fbq('consent', 'revoke') before fbq('init') — so nothing reaches Meta
+  // until the same banner choice that drives Consent Mode grants it here.
+  // PageView fires right after the grant, and the post-connect StartTrial
+  // (flagged by the /welcome page with the account ID as eventID, ready
+  // to dedupe against a future Conversions API send) after that — each
+  // once per page, and never before the visitor's choice.
+  function applyMetaConsent(granted) {
+    if (!META_PIXEL_ID || typeof window.fbq !== "function") return;
+    window.fbq("consent", granted ? "grant" : "revoke");
+    if (!granted) return;
+    if (!metaPageViewSent) {
+      metaPageViewSent = true;
+      window.fbq("track", "PageView");
+    }
+    var trial = window.REPLYR_META_START_TRIAL;
+    if (trial && !metaTrialStartSent) {
+      metaTrialStartSent = true;
+      var params = { value: trial.value, currency: trial.currency };
+      if (trial.eventID) {
+        window.fbq("track", "StartTrial", params, { eventID: trial.eventID });
+      } else {
+        window.fbq("track", "StartTrial", params);
+      }
+    }
   }
 
   function showConsentBanner() {
