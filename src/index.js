@@ -1073,7 +1073,7 @@ app.get("/connected", async (req, res, next) => {
             widgetCard = `<div class="card website-widget-section" data-account-id="${escapeHtml(accountId)}">
   <div class="card-title">Website widget</div>
   <div class="card-desc">Show your Google rating and recent reviews on your own website — they update automatically. Paste this snippet where you want them to appear:</div>
-  <textarea readonly rows="3" aria-label="Widget embed code" style="width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:10px;color:var(--text);font-family:ui-monospace,SFMono-Regular,monospace;font-size:11.5px;padding:10px 12px;resize:vertical" onclick="this.select()">${escapeHtml(snippet)}</textarea>
+  <textarea readonly rows="3" aria-label="Widget embed code" style="width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:10px;color:var(--text);font-family:ui-monospace,SFMono-Regular,monospace;font-size:11.5px;padding:10px 12px;resize:vertical" id="widgetEmbedCode">${escapeHtml(snippet)}</textarea>
   <p class="card-desc" style="margin:8px 0 0;font-size:12px">Includes a small “Powered by Replyr” note. <a href="/review-card?accountId=${encodeURIComponent(accountId)}" style="color:var(--accent2)">Print QR review cards →</a></p>
 </div>`;
           }
@@ -1717,6 +1717,13 @@ app.get("/connected.js", (req, res) => {
       t.setAttribute("aria-checked", t.checked ? "true" : "false");
     }
   });
+
+  // Widget embed-code box: select the whole snippet on click. Wired here
+  // because the site CSP blocks inline handlers (the old onclick was dead).
+  var embedBox = document.getElementById("widgetEmbedCode");
+  if (embedBox) {
+    embedBox.addEventListener("click", function() { embedBox.select(); });
+  }
 
   var aidEl = document.querySelector("[data-account-id]");
   var accountId = aidEl ? aidEl.getAttribute("data-account-id") : null;

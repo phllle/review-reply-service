@@ -6,3 +6,7 @@ auto-state.json
 businesses.json
 campaign-sends.json
 .claude/
+
+# Playwright
+test-results/
+playwright-report/
