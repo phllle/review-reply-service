@@ -67,6 +67,7 @@ import { googleTagHeadHtml, googleTagBootstrapJs } from "./analytics.js";
 import { metaPixelHeadHtml, metaPixelBootstrapJs } from "./metaPixel.js";
 import { attributionFromRequest } from "./attribution.js";
 import { fireTrialStart, fireSubscriptionPaid } from "./gaEvents.js";
+import { fireMetaTrialStart } from "./metaEvents.js";
 import { sendWelcomeEmail } from "./onboardingEmails.js";
 import { verticalPageHtml } from "./views/verticalPages.js";
 import { publicContactEmail, publicContactMailtoHref } from "./publicContact.js";
@@ -2320,6 +2321,10 @@ app.get("/auth/google/callback", authRouteLimiter, async (req, res, next) => {
         const saved = await getBusiness(c.accountId, c.locationId || "");
         if (saved) {
           fireTrialStart(saved, { userEmail: ownerEmail, logger: req.log }).catch(() => {});
+          // Meta CAPI twin of the GA send above: the browser pixel's
+          // StartTrial only fires post-consent, so this catches the rest.
+          // The shared event_id (account ID) dedupes against the pixel event.
+          fireMetaTrialStart(saved, { userEmail: ownerEmail, logger: req.log }).catch(() => {});
         }
         // Kit §13 Fix 3: welcome email — exactly what Replyr will do, up front.
         if (ownerEmail) {
@@ -2460,6 +2465,10 @@ app.post("/auth/choose-location", authRouteLimiter, express.urlencoded({ extende
       const saved = await getBusiness(picked.accountId, picked.locationId || "");
       if (saved) {
         fireTrialStart(saved, { userEmail: payload.email || null, logger: req.log }).catch(() => {});
+        // Meta CAPI twin of the GA send above: the browser pixel's
+        // StartTrial only fires post-consent, so this catches the rest.
+        // The shared event_id (account ID) dedupes against the pixel event.
+        fireMetaTrialStart(saved, { userEmail: payload.email || null, logger: req.log }).catch(() => {});
       }
       if (payload.email) {
         sendWelcomeEmail({ to: payload.email, accountId: picked.accountId, logger: req.log }).catch(() => {});
