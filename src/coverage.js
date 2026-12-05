@@ -16,7 +16,7 @@
  */
 
 import * as db from "./db.js";
-import { getAllBusinesses } from "./businesses.js";
+import { getAllBusinesses, canAutoReply } from "./businesses.js";
 import { listReviews } from "./google.js";
 import { classifyBusinessPlan } from "./metrics.js";
 import { getCurrentMonthKey } from "./proPlan.js";
@@ -110,6 +110,10 @@ export function buildCoverageRow({
     accountId: b.accountId || null,
     locationId: b.locationId || null,
     autoReplyEnabled: !!b.autoReplyEnabled,
+    // Scheduler eligibility (subscribed / Pro / gratis). A business can have
+    // the toggle On while the scheduler skips it — the coverage page flags
+    // that instead of letting "On" imply replies are flowing.
+    autoReplyEligible: canAutoReply(b),
     autoReplyMode: b.autoReplyMode || "instant",
     status: coverageStatus(b, now),
     trialEndsAt: b.trialEndsAt || null,

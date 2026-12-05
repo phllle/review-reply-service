@@ -4,6 +4,7 @@ import {
   businessKey,
   mergeBusinessUpsert,
   selectEnabledBusinesses,
+  canAutoReply,
   isTrialActive
 } from "../src/businesses.js";
 
@@ -124,6 +125,50 @@ test("a brand-new account's first location starts a trial; per-location fields s
   map = applyUpsert(map, { accountId: "acct2", locationId: "locZ", contact: "call Z" });
   assert.equal(map["acct2::locZ"].contact, "call Z");
   assert.equal(Object.keys(map).length, 2);
+});
+
+test("canAutoReply: per-business gratisAccess flag grants base eligibility without a subscription", () => {
+  const noGratis = { isGratis: () => false };
+  assert.equal(canAutoReply({ accountId: "a", gratisAccess: true }, noGratis), true);
+  assert.equal(canAutoReply({ accountId: "a", gratisAccess: false }, noGratis), false);
+  assert.equal(canAutoReply({ accountId: "a" }, noGratis), false);
+  // Gratis is base-only: it must not leak into isPro.
+  const b = { accountId: "a", gratisAccess: true };
+  assert.equal(canAutoReply(b, noGratis), true);
+  assert.equal(!!b.isPro, false);
+});
+
+test("selectEnabledBusinesses: gratisAccess business is served, plain trial is not", () => {
+  let map = {};
+  map = applyUpsert(map, { accountId: "gift", locationId: "locG", autoReplyEnabled: true, gratisAccess: true });
+  map = applyUpsert(map, {
+    accountId: "trial",
+    locationId: "locT",
+    autoReplyEnabled: true,
+    trialEndsAt: "2026-12-01T00:00:00.000Z"
+  });
+  const enabled = selectEnabledBusinesses(map, {
+    isGratis: () => false,
+    now: new Date("2026-06-01T00:00:00.000Z")
+  });
+  assert.deepEqual(enabled.map((b) => b.accountId), ["gift"]);
+});
+
+test("gratisAccess persists through upserts and is inherited by a new sibling location", () => {
+  let map = {};
+  map = applyUpsert(map, { accountId: "acct1", locationId: "locA" });
+  assert.equal(map["acct1::locA"].gratisAccess, false);
+  map = applyUpsert(map, { accountId: "acct1", locationId: "locA", gratisAccess: true });
+  assert.equal(map["acct1::locA"].gratisAccess, true);
+  // A later unrelated upsert must not clear it.
+  map = applyUpsert(map, { accountId: "acct1", locationId: "locA", contact: "call us" });
+  assert.equal(map["acct1::locA"].gratisAccess, true);
+  // New sibling location inherits the account-level flag.
+  map = applyUpsert(map, { accountId: "acct1", locationId: "locB", name: "B" });
+  assert.equal(map["acct1::locB"].gratisAccess, true);
+  // stripeSubscriptionId rides along the same account-level path.
+  map = applyUpsert(map, { accountId: "acct1", locationId: "locA", stripeSubscriptionId: "sub_123" });
+  assert.equal(map["acct1::locA"].stripeSubscriptionId, "sub_123");
 });
 
 test("isTrialActive: future date active, past date inactive, missing date active", () => {

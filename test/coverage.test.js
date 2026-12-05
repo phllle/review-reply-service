@@ -55,6 +55,27 @@ test("buildCoverageRow: replied vs unreplied vs holding counts", () => {
   assert.equal(row.autoReplyMode, "instant");
 });
 
+test("buildCoverageRow: autoReplyEligible separates toggle-on from scheduler-served", () => {
+  // Trial business with the toggle on: scheduler skips it — must not read as served.
+  const trialRow = buildCoverageRow({ business: business(), reviews: [], now: NOW });
+  assert.equal(trialRow.autoReplyEnabled, true);
+  assert.equal(trialRow.autoReplyEligible, false);
+  // Subscribed business: eligible.
+  const paidRow = buildCoverageRow({
+    business: business({ subscribedAt: "2026-11-01T00:00:00Z" }),
+    reviews: [],
+    now: NOW
+  });
+  assert.equal(paidRow.autoReplyEligible, true);
+  // Gratis business: eligible on base access alone.
+  const gratisRow = buildCoverageRow({
+    business: business({ gratisAccess: true }),
+    reviews: [],
+    now: NOW
+  });
+  assert.equal(gratisRow.autoReplyEligible, true);
+});
+
 test("buildCoverageRow: unreplied entries carry reviewer, numeric rating, time, snippet", () => {
   const longComment = "x".repeat(300);
   const row = buildCoverageRow({

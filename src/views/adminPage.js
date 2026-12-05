@@ -186,7 +186,7 @@ async function load() {
     if (!Array.isArray(list) || list.length === 0) {
       content.innerHTML = "<p class=\\"empty\\">No businesses yet. Have them connect via the auth link.</p>";
     } else {
-      const tableHtml = "<div class=\\"table-wrap\\"><table><thead><tr><th>Name</th><th>Contact (for 1–3 star replies)</th><th>Trial ends</th><th>Status</th><th>Pro</th><th>Pro tier (SMS/mo)</th><th>Auto-reply</th><th>Interval (min)</th><th>Actions</th></tr></thead><tbody></tbody></table></div>";
+      const tableHtml = "<div class=\\"table-wrap\\"><table><thead><tr><th>Name</th><th>Contact (for 1–3 star replies)</th><th>Trial ends</th><th>Status</th><th>Pro</th><th>Gratis</th><th>Pro tier (SMS/mo)</th><th>Auto-reply</th><th>Interval (min)</th><th>Actions</th></tr></thead><tbody></tbody></table></div>";
       content.insertAdjacentHTML("beforeend", tableHtml);
       const tableWrap = content.querySelector(".table-wrap");
       if (filterRow) { content.insertBefore(filterRow, tableWrap); filterRow.style.display = "flex"; }
@@ -205,6 +205,7 @@ async function load() {
           "<td>" + escapeHtml(trialEndStr) + "</td>" +
           "<td><span class=\\"" + s.className + "\\">" + escapeHtml(s.label) + "</span></td>" +
           "<td><input type=\\"checkbox\\" " + (b.isPro ? "checked" : "") + " data-field=\\"isPro\\" title=\\"Pro (campaigns, CSV)\\"></td>" +
+          "<td><input type=\\"checkbox\\" " + (b.gratisAccess ? "checked" : "") + " data-field=\\"gratisAccess\\" title=\\"Gratis: complimentary BASE Replyr — auto-reply only, no Pro features\\"></td>" +
           "<td><select data-field=\\"proTier\\" title=\\"Pro campaign SMS allowance (see /subscribe)\\">" + proTierSelectInnerHtml(tier) + "</select></td>" +
           "<td><input type=\\"checkbox\\" " + (b.autoReplyEnabled ? "checked" : "") + " data-field=\\"autoReplyEnabled\\"></td>" +
           "<td><input type=\\"number\\" min=\\"1\\" value=\\""
@@ -241,6 +242,7 @@ async function saveRow(e) {
   const locationId = tr.dataset.locationId || "";
   const contact = tr.querySelector("[data-field=contact]").value.trim();
   const isPro = tr.querySelector("[data-field=isPro]").checked;
+  const gratisAccess = tr.querySelector("[data-field=gratisAccess]").checked;
   const proTier = tr.querySelector("[data-field=proTier]").value;
   const autoReplyEnabled = tr.querySelector("[data-field=autoReplyEnabled]").checked;
   const intervalMinutes = parseInt(tr.querySelector("[data-field=intervalMinutes]").value, 10) || 30;
@@ -253,7 +255,7 @@ async function saveRow(e) {
       method: "PATCH",
       headers: replyrAdminHeaders(true),
       credentials: "same-origin",
-      body: JSON.stringify({ locationId, contact, isPro, proTier, autoReplyEnabled, intervalMinutes })
+      body: JSON.stringify({ locationId, contact, isPro, gratisAccess, proTier, autoReplyEnabled, intervalMinutes })
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || r.statusText);
@@ -447,7 +449,7 @@ export function renderAdminCoverageHtml(data) {
       (row) => `<tr>
       <td><strong>${escapeHtml(row.name || "—")}</strong><div class="cell-sub">${escapeHtml(row.accountId || "")}</div>${row.error ? `<div class="cell-err">⚠ ${escapeHtml(coverageErrorLabel(row.error) || row.error)}</div>` : ""}${unrepliedList(row)}</td>
       <td>${statusBadge(row.status)}<div class="cell-sub">${row.status === "trial" || row.status === "free" ? `trial ends ${escapeHtml(fmtDate(row.trialEndsAt))} · ` : ""}free replies used: ${row.freeRepliesUsed}/5</div></td>
-      <td>${row.autoReplyEnabled ? "On" : "Off"}<div class="cell-sub">${escapeHtml(row.autoReplyMode || "instant")}</div></td>
+      <td>${row.autoReplyEnabled ? (row.autoReplyEligible === false ? `<span class="cell-err">On — inactive (no subscription)</span>` : "On") : "Off"}<div class="cell-sub">${escapeHtml(row.autoReplyMode || "instant")}</div></td>
       <td class="num">${row.reviewsTotal}</td>
       <td class="num">${row.reviewsReplied}</td>
       <td class="num">${row.reviewsHolding}</td>

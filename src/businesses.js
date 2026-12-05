@@ -63,7 +63,11 @@ export function mergeBusinessUpsert(map, config, { now = new Date().toISOString(
     trialEndsAt: config.trialEndsAt ?? billing.trialEndsAt ?? (isNewAccount ? getTrialEndsAtForNewBusiness() : null),
     subscribedAt: config.subscribedAt ?? billing.subscribedAt ?? null,
     stripeCustomerId: config.stripeCustomerId ?? billing.stripeCustomerId ?? null,
+    stripeSubscriptionId: config.stripeSubscriptionId ?? billing.stripeSubscriptionId ?? null,
     isPro: config.isPro ?? billing.isPro ?? false,
+    // Complimentary BASE access set from the Admin page (account-level like
+    // the other billing fields). Scheduler eligibility only — never Pro.
+    gratisAccess: config.gratisAccess ?? billing.gratisAccess ?? false,
     proTier: config.proTier ?? billing.proTier ?? "starter",
     autoReplyMode: config.autoReplyMode ?? existing.autoReplyMode ?? "instant",
     notificationEmail: config.notificationEmail ?? existing.notificationEmail ?? null,
@@ -112,18 +116,22 @@ export function isSubscribed(b) {
 
 /**
  * Paid, Pro, or complimentary. Trial alone is not enough: unpaid signups use
- * the 5 free replies, not the scheduler backlog.
+ * the 5 free replies, not the scheduler backlog. Complimentary means either
+ * the env list (REPLYR_GRATIS_ACCOUNT_IDS) or the per-business gratisAccess
+ * flag set in Admin — both grant BASE auto-reply only; gratisAccess never
+ * makes a business Pro (isPro is checked separately everywhere else).
  */
 export function canAutoReply(b, { isGratis = isGratisAccount } = {}) {
   if (!b) return false;
-  return isSubscribed(b) || !!b.isPro || isGratis(b.accountId);
+  return isSubscribed(b) || !!b.isPro || b.gratisAccess === true || isGratis(b.accountId);
 }
 
 /**
  * Pure: filter a business map (or array) to rows eligible to auto-reply. isGratis
  * is injected so this stays free of env/IO for testing. Each location is judged
  * on its own auto_reply_enabled flag, so multiple locations under one account are
- * independent. An active trial is not eligible — only subscribed, Pro, or gratis.
+ * independent. An active trial is not eligible — only subscribed, Pro, or
+ * complimentary (env list or the per-business gratisAccess flag).
  */
 export function selectEnabledBusinesses(mapOrList, { isGratis = isGratisAccount, now = new Date() } = {}) {
   const list = Array.isArray(mapOrList) ? mapOrList : Object.values(mapOrList || {});
