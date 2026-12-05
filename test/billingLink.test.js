@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   resolveAccountForPayment,
   classifyBillingMismatches,
+  classifySilentBusinesses,
   buildUnlinkedPaymentEmail,
   buildBillingReconciliationEmail,
   runBillingReconciliation,
@@ -199,6 +200,63 @@ test("buildBillingReconciliationEmail: one line per finding", () => {
   assert.match(text, /PAID, NOT RECORDED/);
 });
 
+// --- classifySilentBusinesses ---------------------------------------------------
+
+const SILENT_NOW = new Date("2026-12-05T12:00:00.000Z");
+const hoursAgo = (h) => new Date(SILENT_NOW.getTime() - h * 60 * 60 * 1000).toISOString();
+
+function coverageRow(accountId, unrepliedCreateTimes, extra = {}) {
+  return {
+    accountId,
+    locationId: `loc-${accountId}`,
+    name: `Biz ${accountId}`,
+    error: null,
+    unreplied: unrepliedCreateTimes.map((createTime) => ({ createTime })),
+    ...extra
+  };
+}
+
+function silentBiz(accountId, extra = {}) {
+  return biz(accountId, { subscribedAt: "2026-11-04T00:00:00.000Z", autoReplyEnabled: true, ...extra });
+}
+
+test("classifySilentBusinesses: unreplied review older than 48h flags a subscribed business", () => {
+  const findings = classifySilentBusinesses(
+    [coverageRow("acct-1", [hoursAgo(49), hoursAgo(100)])],
+    [silentBiz("acct-1", { name: "Castle Nail Bar" })],
+    { now: SILENT_NOW }
+  );
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].kind, "paid_but_silent");
+  assert.equal(findings[0].accountId, "acct-1");
+  assert.equal(findings[0].businessName, "Castle Nail Bar");
+  assert.equal(findings[0].unrepliedCount, 2);
+  assert.equal(findings[0].oldestUnrepliedAt, hoursAgo(100));
+});
+
+test("classifySilentBusinesses: unreplied under the threshold is not flagged", () => {
+  const findings = classifySilentBusinesses(
+    [coverageRow("acct-1", [hoursAgo(47), hoursAgo(3)])],
+    [silentBiz("acct-1")],
+    { now: SILENT_NOW }
+  );
+  assert.deepEqual(findings, []);
+});
+
+test("classifySilentBusinesses: auto-reply off, trial, and fetch-errored rows are not flagged", () => {
+  const rows = [
+    coverageRow("acct-off", [hoursAgo(200)]),
+    coverageRow("acct-trial", [hoursAgo(200)]),
+    coverageRow("acct-err", [hoursAgo(200)], { error: "invalid_grant" })
+  ];
+  const businesses = [
+    silentBiz("acct-off", { autoReplyEnabled: false }),
+    biz("acct-trial", { autoReplyEnabled: true }), // no subscribedAt — trial
+    silentBiz("acct-err")
+  ];
+  assert.deepEqual(classifySilentBusinesses(rows, businesses, { now: SILENT_NOW }), []);
+});
+
 // --- runBillingReconciliation -------------------------------------------------
 
 function fakeStripeSubs(pages) {
@@ -247,6 +305,83 @@ test("runBillingReconciliation: mismatches send exactly one digest email", async
   assert.equal(sent.length, 1);
   assert.match(sent[0].subject, /billing check/i);
   assert.deepEqual(sent[0].to, ["ops@example.com"]);
+});
+
+const googleReview = (createTime, replied = false) => ({
+  reviewer: { displayName: "Customer" },
+  starRating: "FIVE",
+  createTime,
+  comment: "Great!",
+  ...(replied ? { reviewReply: { comment: "Thanks!" } } : {})
+});
+
+test("runBillingReconciliation: a paid-but-silent business lands in the same digest", async () => {
+  _resetBillingReconciliationGate();
+  const sent = [];
+  const now = new Date("2026-12-05T12:00:00.000Z");
+  const result = await runBillingReconciliation(silentLogger, {
+    now,
+    deps: {
+      force: true,
+      stripe: fakeStripeSubs({ active: [sub("sub_1", "cus_1")], trialing: [] }),
+      getAllBusinesses: async () => ({
+        "acct-1::loc-acct-1": silentBiz("acct-1", { stripeCustomerId: "cus_1", name: "Castle Nail Bar" })
+      }),
+      listReviews: async () => [googleReview(hoursAgo(72)), googleReview(hoursAgo(2), true)],
+      env: { SIGNUP_NOTIFY_EMAIL: "ops@example.com", RESEND_API_KEY: "rk" },
+      send: async (msg) => sent.push(msg)
+    }
+  });
+  assert.equal(result.ran, true);
+  assert.equal(result.findings.length, 1);
+  assert.equal(result.findings[0].kind, "paid_but_silent");
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /PAID BUT SILENT/);
+  assert.match(sent[0].text, /Castle Nail Bar/);
+});
+
+test("runBillingReconciliation: subscribed and replying sends nothing", async () => {
+  _resetBillingReconciliationGate();
+  const sent = [];
+  const now = new Date("2026-12-05T12:00:00.000Z");
+  const result = await runBillingReconciliation(silentLogger, {
+    now,
+    deps: {
+      force: true,
+      stripe: fakeStripeSubs({ active: [sub("sub_1", "cus_1")], trialing: [] }),
+      getAllBusinesses: async () => ({
+        "acct-1::loc-acct-1": silentBiz("acct-1", { stripeCustomerId: "cus_1" })
+      }),
+      // One old review, but it HAS a reply — service is flowing.
+      listReviews: async () => [googleReview(hoursAgo(200), true), googleReview(hoursAgo(1))],
+      env: { SIGNUP_NOTIFY_EMAIL: "ops@example.com", RESEND_API_KEY: "rk" },
+      send: async (msg) => sent.push(msg)
+    }
+  });
+  assert.equal(result.ran, true);
+  assert.deepEqual(result.findings, []);
+  assert.equal(sent.length, 0);
+});
+
+test("runBillingReconciliation: a failed Google fetch skips the business silently", async () => {
+  _resetBillingReconciliationGate();
+  const sent = [];
+  const result = await runBillingReconciliation(silentLogger, {
+    now: new Date("2026-12-05T12:00:00.000Z"),
+    deps: {
+      force: true,
+      stripe: fakeStripeSubs({ active: [sub("sub_1", "cus_1")], trialing: [] }),
+      getAllBusinesses: async () => ({
+        "acct-1::loc-acct-1": silentBiz("acct-1", { stripeCustomerId: "cus_1" })
+      }),
+      listReviews: async () => { throw new Error("invalid_grant"); },
+      env: { SIGNUP_NOTIFY_EMAIL: "ops@example.com", RESEND_API_KEY: "rk" },
+      send: async (msg) => sent.push(msg)
+    }
+  });
+  assert.equal(result.ran, true);
+  assert.deepEqual(result.findings, []);
+  assert.equal(sent.length, 0);
 });
 
 test("runBillingReconciliation: never throws when Stripe is unusable", async () => {
