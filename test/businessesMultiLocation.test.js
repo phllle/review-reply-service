@@ -171,6 +171,42 @@ test("gratisAccess persists through upserts and is inherited by a new sibling lo
   assert.equal(map["acct1::locA"].stripeSubscriptionId, "sub_123");
 });
 
+test("canAutoReply: subscription path enforces subAccessEndsAt; Pro and gratis are exempt", () => {
+  const noGratis = { isGratis: () => false };
+  const now = new Date("2026-12-05T00:00:00.000Z");
+  const future = "2027-01-04T00:00:00.000Z";
+  const past = "2026-12-04T00:00:00.000Z";
+  const sub = { accountId: "a", subscribedAt: "2026-11-04T00:00:00.000Z" };
+  // Cancel-at-period-end: still eligible until the paid-through date.
+  assert.equal(canAutoReply({ ...sub, subAccessEndsAt: future }, { ...noGratis, now }), true);
+  // Date passed (e.g. the subscription.deleted webhook was missed): the
+  // scheduler itself stops serving, even though subscribedAt is still set.
+  assert.equal(canAutoReply({ ...sub, subAccessEndsAt: past }, { ...noGratis, now }), false);
+  assert.equal(canAutoReply({ ...sub, subAccessEndsAt: now.toISOString() }, { ...noGratis, now }), false);
+  // No end date recorded: plain active subscription, eligible.
+  assert.equal(canAutoReply({ ...sub, subAccessEndsAt: null }, { ...noGratis, now }), true);
+  // Operator-granted paths ignore the date entirely.
+  assert.equal(canAutoReply({ ...sub, subAccessEndsAt: past, isPro: true }, { ...noGratis, now }), true);
+  assert.equal(canAutoReply({ ...sub, subAccessEndsAt: past, gratisAccess: true }, { ...noGratis, now }), true);
+  assert.equal(
+    canAutoReply({ ...sub, subAccessEndsAt: past }, { isGratis: () => true, now }),
+    true
+  );
+});
+
+test("selectEnabledBusinesses: a lapsed-access subscription is dropped, a period-end one is kept", () => {
+  const base = { autoReplyEnabled: true, subscribedAt: "2026-11-04T00:00:00.000Z" };
+  const map = {
+    "lapsed::loc": { ...base, accountId: "lapsed", locationId: "loc", subAccessEndsAt: "2026-12-01T00:00:00.000Z" },
+    "current::loc": { ...base, accountId: "current", locationId: "loc", subAccessEndsAt: "2027-01-04T00:00:00.000Z" }
+  };
+  const enabled = selectEnabledBusinesses(map, {
+    isGratis: () => false,
+    now: new Date("2026-12-05T00:00:00.000Z")
+  });
+  assert.deepEqual(enabled.map((b) => b.accountId), ["current"]);
+});
+
 test("isTrialActive: future date active, past date inactive, missing date active", () => {
   const now = new Date("2026-06-01T00:00:00.000Z");
   assert.equal(isTrialActive({ trialEndsAt: "2026-07-01T00:00:00.000Z" }, now), true);
