@@ -6,6 +6,8 @@ import {
   classifySilentBusinesses,
   buildUnlinkedPaymentEmail,
   buildBillingReconciliationEmail,
+  billingAlertRecipient,
+  sendBillingOperatorEmail,
   runBillingReconciliation,
   _resetBillingReconciliationGate
 } from "../src/billingLink.js";
@@ -200,6 +202,49 @@ test("buildBillingReconciliationEmail: one line per finding", () => {
   assert.match(text, /PAID, NOT RECORDED/);
 });
 
+// --- Billing operator recipient ----------------------------------------------
+
+test("billingAlertRecipient: defaults to the Replyr inbox and ignores signup recipients", () => {
+  assert.equal(billingAlertRecipient({}), "hello@replyr.pro");
+  assert.equal(
+    billingAlertRecipient({ SIGNUP_NOTIFY_EMAIL: "signup@example.com", ALERT_EMAIL: "alerts@example.com" }),
+    "hello@replyr.pro"
+  );
+});
+
+test("billingAlertRecipient: BILLING_ALERT_EMAIL overrides the default", () => {
+  assert.equal(
+    billingAlertRecipient({ BILLING_ALERT_EMAIL: " billing@example.com ", SIGNUP_NOTIFY_EMAIL: "signup@example.com" }),
+    "billing@example.com"
+  );
+});
+
+test("sendBillingOperatorEmail: BILLING_ALERT_EMAIL=off disables sending", async () => {
+  const sent = [];
+  const result = await sendBillingOperatorEmail({
+    subject: "Billing check",
+    text: "Mismatch found",
+    logger: silentLogger,
+    env: { BILLING_ALERT_EMAIL: "off", RESEND_API_KEY: "rk" },
+    send: async (msg) => sent.push(msg)
+  });
+  assert.deepEqual(result, { sent: false, reason: "no-recipient" });
+  assert.deepEqual(sent, []);
+});
+
+test("sendBillingOperatorEmail: sends to the Replyr inbox by default", async () => {
+  const sent = [];
+  const result = await sendBillingOperatorEmail({
+    subject: "Billing check",
+    text: "Mismatch found",
+    logger: silentLogger,
+    env: { SIGNUP_NOTIFY_EMAIL: "signup@example.com", ALERT_EMAIL: "alerts@example.com", RESEND_API_KEY: "rk" },
+    send: async (msg) => sent.push(msg)
+  });
+  assert.deepEqual(result, { sent: true });
+  assert.deepEqual(sent[0].to, ["hello@replyr.pro"]);
+});
+
 // --- classifySilentBusinesses ---------------------------------------------------
 
 const SILENT_NOW = new Date("2026-12-05T12:00:00.000Z");
@@ -296,7 +341,7 @@ test("runBillingReconciliation: mismatches send exactly one digest email", async
       force: true,
       stripe: fakeStripeSubs({ active: [sub("sub_1", "cus_orphan", "active", "pep@example.com")], trialing: [] }),
       getAllBusinesses: async () => ({ "acct-1::loc-1": biz("acct-1") }),
-      env: { SIGNUP_NOTIFY_EMAIL: "ops@example.com", RESEND_API_KEY: "rk" },
+      env: { RESEND_API_KEY: "rk" },
       send: async (msg) => sent.push(msg)
     }
   });
@@ -304,7 +349,7 @@ test("runBillingReconciliation: mismatches send exactly one digest email", async
   assert.equal(result.findings.length, 1);
   assert.equal(sent.length, 1);
   assert.match(sent[0].subject, /billing check/i);
-  assert.deepEqual(sent[0].to, ["ops@example.com"]);
+  assert.deepEqual(sent[0].to, ["hello@replyr.pro"]);
 });
 
 const googleReview = (createTime, replied = false) => ({
