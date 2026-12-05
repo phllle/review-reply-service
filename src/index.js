@@ -62,6 +62,12 @@ import {
   subscriptionHasProPrice as proPriceMatches,
   getProTierFromSubscription as proTierFromSub
 } from "./stripePricing.js";
+import {
+  findActiveSubscriptions,
+  classifyCheckoutCompletion,
+  cancelSubscriptionQuietly,
+  subscriptionPriceIds
+} from "./billingGuard.js";
 import { verifyCancelToken, previewUntilFrom, effectiveAutoReplyMode } from "./replyDelay.js";
 import { googleTagHeadHtml, googleTagBootstrapJs } from "./analytics.js";
 import { metaPixelHeadHtml, metaPixelBootstrapJs } from "./metaPixel.js";
@@ -716,12 +722,15 @@ async function stripeWebhook(req, res) {
       const customerId = typeof session.customer === "string" ? session.customer : (session.customer?.id ?? null);
       let isPro = false;
       let proTier = "starter";
-      if (allProPriceIds.length && session.subscription) {
+      let newSub = null;
+      if (session.subscription) {
         try {
           const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "");
-          const sub = await stripe.subscriptions.retrieve(session.subscription, { expand: ["items.data.price"] });
-          isPro = subscriptionHasProPrice(sub);
-          proTier = getProTierFromSubscription(sub);
+          newSub = await stripe.subscriptions.retrieve(session.subscription, { expand: ["items.data.price"] });
+          if (allProPriceIds.length) {
+            isPro = subscriptionHasProPrice(newSub);
+            proTier = getProTierFromSubscription(newSub);
+          }
         } catch (e) {
           req.log?.warn({ err: e.message }, "Could not retrieve subscription for Pro check");
         }
@@ -729,29 +738,71 @@ async function stripeWebhook(req, res) {
       if (accountId) {
         const business = await getBusiness(accountId);
         if (business) {
-          // First successful payment = this Checkout completion while the
-          // account had no subscription yet (kit §7 subscription_paid).
-          const isFirstPayment = !business.subscribedAt;
-          await upsertBusiness({
-            ...business,
-            subscribedAt: new Date().toISOString(),
-            stripeCustomerId: customerId,
-            isPro,
-            ...(isPro ? { proTier } : {}),
-            // A (re)subscription cancels any winback state: if they later
-            // cancel again, the winback email must be able to send again.
-            // A fresh subscription also re-arms the payment-failed email.
-            subCancelledAt: null,
-            subAccessEndsAt: null,
-            winbackSentAt: null,
-            dunningSentAt: null
-          });
-          req.log?.info({ accountId, customerId, isPro, proTier }, "Stripe: subscription recorded");
-          if (isFirstPayment) {
-            fireSubscriptionPaid(business, {
-              amountCents: typeof session.amount_total === "number" ? session.amount_total : null,
-              logger: req.log
-            }).catch(() => {});
+          // Duplicate-subscription guard (see src/billingGuard.js): one
+          // subscription per business. When the business was already
+          // subscribed, compare the new subscription against the recorded
+          // customer's active subscriptions. An exact duplicate (same
+          // price) is cancelled and never recorded; a different price is
+          // a plan change, so the old subscription(s) are cancelled and
+          // the new one is recorded below. Any guard failure falls back
+          // to recording normally — the webhook must not 500 over this.
+          let skipRecording = false;
+          if (business.subscribedAt && business.stripeCustomerId && newSub) {
+            try {
+              const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "");
+              const existingSubs = await findActiveSubscriptions(stripe, business.stripeCustomerId, { logger: req.log });
+              const { kind, cancelSubscriptionIds } = classifyCheckoutCompletion({ existingSubs, newSub });
+              if (kind === "duplicate") {
+                for (const subId of cancelSubscriptionIds) {
+                  await cancelSubscriptionQuietly(stripe, subId, { logger: req.log });
+                }
+                req.log?.warn(
+                  { accountId, customerId: business.stripeCustomerId, duplicateSubscriptionId: newSub.id },
+                  "Stripe: duplicate subscription cancelled, business record unchanged"
+                );
+                sentry.captureException(
+                  new Error(`Duplicate Stripe subscription cancelled: ${newSub.id}`),
+                  { kind: "stripe-duplicate-subscription", accountId, subscriptionId: newSub.id }
+                );
+                skipRecording = true;
+              } else if (kind === "plan_change") {
+                for (const subId of cancelSubscriptionIds) {
+                  await cancelSubscriptionQuietly(stripe, subId, { logger: req.log });
+                }
+                req.log?.info(
+                  { accountId, customerId: business.stripeCustomerId, cancelledSubscriptionIds: cancelSubscriptionIds, newSubscriptionId: newSub.id },
+                  "Stripe: plan change — old subscription(s) cancelled"
+                );
+              }
+            } catch (guardErr) {
+              req.log?.warn({ err: guardErr.message }, "Stripe: duplicate-subscription guard failed, recording normally");
+            }
+          }
+          if (!skipRecording) {
+            // First successful payment = this Checkout completion while the
+            // account had no subscription yet (kit §7 subscription_paid).
+            const isFirstPayment = !business.subscribedAt;
+            await upsertBusiness({
+              ...business,
+              subscribedAt: new Date().toISOString(),
+              stripeCustomerId: customerId,
+              isPro,
+              ...(isPro ? { proTier } : {}),
+              // A (re)subscription cancels any winback state: if they later
+              // cancel again, the winback email must be able to send again.
+              // A fresh subscription also re-arms the payment-failed email.
+              subCancelledAt: null,
+              subAccessEndsAt: null,
+              winbackSentAt: null,
+              dunningSentAt: null
+            });
+            req.log?.info({ accountId, customerId, isPro, proTier }, "Stripe: subscription recorded");
+            if (isFirstPayment) {
+              fireSubscriptionPaid(business, {
+                amountCents: typeof session.amount_total === "number" ? session.amount_total : null,
+                logger: req.log
+              }).catch(() => {});
+            }
           }
         }
       }
@@ -879,9 +930,27 @@ app.post("/create-checkout-session", aiCampaignLimiter, async (req, res, next) =
       return res.status(404).json({ error: "Business not found. Connect via the signup link first." });
     }
     const stripe = new Stripe(secret);
+    // Duplicate-subscription guard (see src/billingGuard.js): a business
+    // that is already subscribed must not be able to stack a second
+    // subscription by simply completing checkout again. When we know the
+    // Stripe customer, reuse it so repeat checkouts stay on the same
+    // customer record instead of minting a new one, and refuse outright
+    // when that customer already has an active subscription for the
+    // requested price. A different price is a plan change — the checkout
+    // proceeds and the webhook swaps the subscriptions. The lookup fails
+    // open: a Stripe error logs and the checkout continues (still on the
+    // recorded customer).
+    if (business.subscribedAt && business.stripeCustomerId) {
+      const existingSubs = await findActiveSubscriptions(stripe, business.stripeCustomerId, { logger: req.log });
+      const alreadyOnPrice = existingSubs.some((sub) => subscriptionPriceIds(sub).includes(priceId));
+      if (alreadyOnPrice) {
+        return res.status(409).json({ error: "already_subscribed" });
+      }
+    }
     const session = await stripe.checkout.sessions.create({
       mode: "subscription",
       line_items: [{ price: priceId, quantity: 1 }],
+      ...(business.stripeCustomerId ? { customer: business.stripeCustomerId } : {}),
       client_reference_id: accountId,
       metadata: isPro ? { pro_tier: selectedTier || "starter" } : undefined,
       success_url: `${baseUrl.replace(/\/$/, "")}/connected?accountId=${encodeURIComponent(accountId)}&subscribed=1`,
