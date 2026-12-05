@@ -120,10 +120,25 @@ export function isSubscribed(b) {
  * the env list (REPLYR_GRATIS_ACCOUNT_IDS) or the per-business gratisAccess
  * flag set in Admin — both grant BASE auto-reply only; gratisAccess never
  * makes a business Pro (isPro is checked separately everywhere else).
+ *
+ * The SUBSCRIPTION path enforces the access-end date itself: subAccessEndsAt
+ * records when a cancelled subscription's paid access runs out, and once it
+ * has passed the business is not eligible even if subscribedAt is still set.
+ * Normally the Stripe subscription.deleted webhook clears subscribedAt at
+ * period end — but if that webhook is ever missed, this check is what stops
+ * the business from receiving free service forever. A future subAccessEndsAt
+ * (cancel-at-period-end) stays eligible until the date passes. Pro and
+ * gratis are operator-granted and are NOT subject to the date.
  */
-export function canAutoReply(b, { isGratis = isGratisAccount } = {}) {
+export function canAutoReply(b, { isGratis = isGratisAccount, now = new Date() } = {}) {
   if (!b) return false;
-  return isSubscribed(b) || !!b.isPro || b.gratisAccess === true || isGratis(b.accountId);
+  if (!!b.isPro || b.gratisAccess === true || isGratis(b.accountId)) return true;
+  if (!isSubscribed(b)) return false;
+  if (b.subAccessEndsAt) {
+    const endsAt = new Date(b.subAccessEndsAt);
+    if (!Number.isNaN(endsAt.getTime()) && endsAt <= now) return false;
+  }
+  return true;
 }
 
 /**
@@ -131,7 +146,9 @@ export function canAutoReply(b, { isGratis = isGratisAccount } = {}) {
  * is injected so this stays free of env/IO for testing. Each location is judged
  * on its own auto_reply_enabled flag, so multiple locations under one account are
  * independent. An active trial is not eligible — only subscribed, Pro, or
- * complimentary (env list or the per-business gratisAccess flag).
+ * complimentary (env list or the per-business gratisAccess flag). `now` is
+ * passed through to canAutoReply so the subscription access-end date is
+ * judged against the same instant.
  */
 export function selectEnabledBusinesses(mapOrList, { isGratis = isGratisAccount, now = new Date() } = {}) {
   const list = Array.isArray(mapOrList) ? mapOrList : Object.values(mapOrList || {});
@@ -141,7 +158,7 @@ export function selectEnabledBusinesses(mapOrList, { isGratis = isGratisAccount,
       b.autoReplyEnabled === true &&
       b.accountId &&
       b.locationId &&
-      canAutoReply(b, { isGratis })
+      canAutoReply(b, { isGratis, now })
   );
 }
 
