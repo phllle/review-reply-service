@@ -68,6 +68,13 @@ import {
   cancelSubscriptionQuietly,
   subscriptionPriceIds
 } from "./billingGuard.js";
+import {
+  resolveAccountForPayment,
+  buildUnlinkedPaymentEmail,
+  buildFallbackLinkEmail,
+  sendBillingOperatorEmail,
+  runBillingReconciliation
+} from "./billingLink.js";
 import { verifyCancelToken, previewUntilFrom, effectiveAutoReplyMode } from "./replyDelay.js";
 import { googleTagHeadHtml, googleTagBootstrapJs } from "./analytics.js";
 import { metaPixelHeadHtml, metaPixelBootstrapJs } from "./metaPixel.js";
@@ -214,6 +221,15 @@ async function runCampaignScheduler() {
     } catch (err) {
       logger.error({ err }, "Lifecycle emails run failed");
       sentry.captureException(err, { kind: "lifecycle-emails" });
+    }
+    // Billing reconciliation (Stripe ↔ business records) — self-gates to
+    // ~daily inside the runner, silent when clean, one digest email when
+    // Stripe and the records disagree (orphan / stale / unrecorded subs).
+    try {
+      await runBillingReconciliation(logger);
+    } catch (err) {
+      logger.error({ err }, "Billing reconciliation run failed");
+      sentry.captureException(err, { kind: "billing-reconciliation" });
     }
   } catch (err) {
     logger.error({ err }, "Campaign scheduler failed");
@@ -718,14 +734,13 @@ async function stripeWebhook(req, res) {
   try {
     if (event.type === "checkout.session.completed") {
       const session = event.data.object;
-      const accountId = session.client_reference_id;
       const customerId = typeof session.customer === "string" ? session.customer : (session.customer?.id ?? null);
       let isPro = false;
       let proTier = "starter";
       let newSub = null;
+      const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "");
       if (session.subscription) {
         try {
-          const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "");
           newSub = await stripe.subscriptions.retrieve(session.subscription, { expand: ["items.data.price"] });
           if (allProPriceIds.length) {
             isPro = subscriptionHasProPrice(newSub);
@@ -735,75 +750,130 @@ async function stripeWebhook(req, res) {
           req.log?.warn({ err: e.message }, "Could not retrieve subscription for Pro check");
         }
       }
-      if (accountId) {
-        const business = await getBusiness(accountId);
-        if (business) {
-          // Duplicate-subscription guard (see src/billingGuard.js): one
-          // subscription per business. When the business was already
-          // subscribed, compare the new subscription against the recorded
-          // customer's active subscriptions. An exact duplicate (same
-          // price) is cancelled and never recorded; a different price is
-          // a plan change, so the old subscription(s) are cancelled and
-          // the new one is recorded below. Any guard failure falls back
-          // to recording normally — the webhook must not 500 over this.
-          let skipRecording = false;
-          if (business.subscribedAt && business.stripeCustomerId && newSub) {
-            try {
-              const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "");
-              const existingSubs = await findActiveSubscriptions(stripe, business.stripeCustomerId, { logger: req.log });
-              const { kind, cancelSubscriptionIds } = classifyCheckoutCompletion({ existingSubs, newSub });
-              if (kind === "duplicate") {
-                for (const subId of cancelSubscriptionIds) {
-                  await cancelSubscriptionQuietly(stripe, subId, { logger: req.log });
-                }
-                req.log?.warn(
-                  { accountId, customerId: business.stripeCustomerId, duplicateSubscriptionId: newSub.id },
-                  "Stripe: duplicate subscription cancelled, business record unchanged"
-                );
-                sentry.captureException(
-                  new Error(`Duplicate Stripe subscription cancelled: ${newSub.id}`),
-                  { kind: "stripe-duplicate-subscription", accountId, subscriptionId: newSub.id }
-                );
-                skipRecording = true;
-              } else if (kind === "plan_change") {
-                for (const subId of cancelSubscriptionIds) {
-                  await cancelSubscriptionQuietly(stripe, subId, { logger: req.log });
-                }
-                req.log?.info(
-                  { accountId, customerId: business.stripeCustomerId, cancelledSubscriptionIds: cancelSubscriptionIds, newSubscriptionId: newSub.id },
-                  "Stripe: plan change — old subscription(s) cancelled"
-                );
+      const subscriptionId =
+        newSub?.id || (typeof session.subscription === "string" ? session.subscription : session.subscription?.id) || null;
+      // Resolve which account this payment belongs to BEFORE anything is
+      // recorded (see src/billingLink.js): client_reference_id → session /
+      // subscription metadata → a unique notification-email match. A payment
+      // that resolves to nothing must never be dropped silently again —
+      // that is how a paying customer stayed on an expired trial, unserved.
+      let resolved = resolveAccountForPayment({
+        clientReferenceId: session.client_reference_id,
+        metadataAccountId: session.metadata?.accountId || newSub?.metadata?.accountId || null
+      });
+      let customerEmail = session.customer_details?.email || session.customer_email || null;
+      if (!resolved.accountId) {
+        if (!customerEmail && customerId) {
+          try {
+            const cust = await stripe.customers.retrieve(customerId);
+            if (cust && !cust.deleted) customerEmail = cust.email || null;
+          } catch (e) {
+            req.log?.warn({ err: e.message }, "Could not retrieve customer for billing email match");
+          }
+        }
+        const allBusinesses = await getAllBusinesses();
+        resolved = resolveAccountForPayment({ customerEmail, businesses: allBusinesses });
+      }
+      const accountId = resolved.accountId;
+      const business = accountId ? await getBusiness(accountId) : null;
+      if (!business) {
+        // Unlinked payment: alert the operator with everything needed to
+        // link it by hand, flag Sentry, and still return 200 below so
+        // Stripe does not retry the event forever.
+        const reason = accountId ? "account_not_found" : resolved.reason || "no_match";
+        req.log?.error(
+          { customerId, subscriptionId, customerEmail, reason },
+          "Stripe: checkout completed but matched no Replyr account — payment NOT recorded"
+        );
+        sentry.captureException(new Error("Unlinked Stripe payment: checkout.session.completed matched no Replyr account"), {
+          kind: "stripe-unlinked-payment",
+          customerId,
+          subscriptionId,
+          customerEmail,
+          reason
+        });
+        const alert = buildUnlinkedPaymentEmail({ customerId, subscriptionId, customerEmail, reason });
+        await sendBillingOperatorEmail({ ...alert, logger: req.log });
+      }
+      if (business) {
+        // Duplicate-subscription guard (see src/billingGuard.js): one
+        // subscription per business. When the business was already
+        // subscribed, compare the new subscription against the recorded
+        // customer's active subscriptions. An exact duplicate (same
+        // price) is cancelled and never recorded; a different price is
+        // a plan change, so the old subscription(s) are cancelled and
+        // the new one is recorded below. Any guard failure falls back
+        // to recording normally — the webhook must not 500 over this.
+        let skipRecording = false;
+        if (business.subscribedAt && business.stripeCustomerId && newSub) {
+          try {
+            const existingSubs = await findActiveSubscriptions(stripe, business.stripeCustomerId, { logger: req.log });
+            const { kind, cancelSubscriptionIds } = classifyCheckoutCompletion({ existingSubs, newSub });
+            if (kind === "duplicate") {
+              for (const subId of cancelSubscriptionIds) {
+                await cancelSubscriptionQuietly(stripe, subId, { logger: req.log });
               }
-            } catch (guardErr) {
-              req.log?.warn({ err: guardErr.message }, "Stripe: duplicate-subscription guard failed, recording normally");
+              req.log?.warn(
+                { accountId, customerId: business.stripeCustomerId, duplicateSubscriptionId: newSub.id },
+                "Stripe: duplicate subscription cancelled, business record unchanged"
+              );
+              sentry.captureException(
+                new Error(`Duplicate Stripe subscription cancelled: ${newSub.id}`),
+                { kind: "stripe-duplicate-subscription", accountId, subscriptionId: newSub.id }
+              );
+              skipRecording = true;
+            } else if (kind === "plan_change") {
+              for (const subId of cancelSubscriptionIds) {
+                await cancelSubscriptionQuietly(stripe, subId, { logger: req.log });
+              }
+              req.log?.info(
+                { accountId, customerId: business.stripeCustomerId, cancelledSubscriptionIds: cancelSubscriptionIds, newSubscriptionId: newSub.id },
+                "Stripe: plan change — old subscription(s) cancelled"
+              );
             }
+          } catch (guardErr) {
+            req.log?.warn({ err: guardErr.message }, "Stripe: duplicate-subscription guard failed, recording normally");
           }
-          if (!skipRecording) {
-            // First successful payment = this Checkout completion while the
-            // account had no subscription yet (kit §7 subscription_paid).
-            const isFirstPayment = !business.subscribedAt;
-            await upsertBusiness({
-              ...business,
-              subscribedAt: new Date().toISOString(),
-              stripeCustomerId: customerId,
-              isPro,
-              ...(isPro ? { proTier } : {}),
-              // A (re)subscription cancels any winback state: if they later
-              // cancel again, the winback email must be able to send again.
-              // A fresh subscription also re-arms the payment-failed email.
-              subCancelledAt: null,
-              subAccessEndsAt: null,
-              winbackSentAt: null,
-              dunningSentAt: null
-            });
-            req.log?.info({ accountId, customerId, isPro, proTier }, "Stripe: subscription recorded");
-            if (isFirstPayment) {
-              fireSubscriptionPaid(business, {
-                amountCents: typeof session.amount_total === "number" ? session.amount_total : null,
-                logger: req.log
-              }).catch(() => {});
-            }
+        }
+        if (!skipRecording) {
+          // First successful payment = this Checkout completion while the
+          // account had no subscription yet (kit §7 subscription_paid).
+          const isFirstPayment = !business.subscribedAt;
+          await upsertBusiness({
+            ...business,
+            subscribedAt: new Date().toISOString(),
+            stripeCustomerId: customerId,
+            stripeSubscriptionId: subscriptionId,
+            isPro,
+            ...(isPro ? { proTier } : {}),
+            // A (re)subscription cancels any winback state: if they later
+            // cancel again, the winback email must be able to send again.
+            // A fresh subscription also re-arms the payment-failed email.
+            subCancelledAt: null,
+            subAccessEndsAt: null,
+            winbackSentAt: null,
+            dunningSentAt: null
+          });
+          req.log?.info({ accountId, customerId, isPro, proTier }, "Stripe: subscription recorded");
+          if (isFirstPayment) {
+            fireSubscriptionPaid(business, {
+              amountCents: typeof session.amount_total === "number" ? session.amount_total : null,
+              logger: req.log
+            }).catch(() => {});
           }
+        }
+        if (resolved.via === "email") {
+          // The payment carried no account reference and was linked by
+          // the email fallback — recorded normally, but the operator
+          // hears about every fallback link so a wrong match can't hide.
+          const notice = buildFallbackLinkEmail({
+            accountId,
+            businessName: business.name,
+            customerId,
+            subscriptionId,
+            customerEmail
+          });
+          await sendBillingOperatorEmail({ ...notice, logger: req.log });
         }
       }
     } else if (event.type === "customer.subscription.updated") {
@@ -821,7 +891,10 @@ async function stripeWebhook(req, res) {
         const business = await getBusiness(accountId);
         cancelPatch = cancellationPatchFromSubscription({ subscription, business });
       }
-      await applySubscriptionState(accountId, subscribedAt, isPro, proTier, cancelPatch || {});
+      await applySubscriptionState(accountId, subscribedAt, isPro, proTier, {
+        ...(cancelPatch || {}),
+        stripeSubscriptionId: subscription.id || null
+      });
       if (accountId) req.log?.info({ accountId, isPro, proTier }, "Stripe: subscription updated");
     } else if (event.type === "customer.subscription.deleted") {
       const subscription = event.data.object;
@@ -835,6 +908,7 @@ async function stripeWebhook(req, res) {
               ...business,
               subscribedAt: null,
               isPro: false,
+              stripeSubscriptionId: null,
               // Access ends now. Keep the earliest cancellation stamp if the
               // cancel-at-period-end update already recorded one.
               subCancelledAt: business.subCancelledAt || new Date().toISOString(),
@@ -951,8 +1025,13 @@ app.post("/create-checkout-session", aiCampaignLimiter, async (req, res, next) =
       mode: "subscription",
       line_items: [{ price: priceId, quantity: 1 }],
       ...(business.stripeCustomerId ? { customer: business.stripeCustomerId } : {}),
+      // The account link is triple-redundant on purpose: client_reference_id,
+      // session metadata, and subscription metadata all carry the accountId,
+      // so the webhook can still attribute the payment if any one of them is
+      // lost (see src/billingLink.js for the resolution order + fallback).
       client_reference_id: accountId,
-      metadata: isPro ? { pro_tier: selectedTier || "starter" } : undefined,
+      metadata: { accountId, ...(isPro ? { pro_tier: selectedTier || "starter" } : {}) },
+      subscription_data: { metadata: { accountId } },
       success_url: `${baseUrl.replace(/\/$/, "")}/connected?accountId=${encodeURIComponent(accountId)}&subscribed=1`,
       cancel_url: `${baseUrl.replace(/\/$/, "")}/subscribe?accountId=${encodeURIComponent(accountId)}`
     });
@@ -1131,7 +1210,7 @@ app.get("/connected", async (req, res, next) => {
       }
       isPro = !!(business && business.isPro);
       freeRepliesUsed = Number(business?.freeRepliesUsed || 0);
-      gratisAccess = isGratisAccount(accountId);
+      gratisAccess = isGratisAccount(accountId) || !!(business && business.gratisAccess);
       // Website widget embed code: loading this page is what lazily creates
       // the account's widget token (persisted on every location row).
       if (business) {
@@ -1504,7 +1583,16 @@ app.get("/subscribe", (req, res) => {  const subscribeUrl = process.env.SUBSCRIB
   // Never use buy.stripe.com Payment Links as fallback — they get deactivated ("link is no longer active")
   // and the client used to redirect there after a failed Checkout API call.
   const basePlanNeedsSignIn = baseCheckoutConfigured || subscribeIsStripePaymentLink;
-  const ctaHref = baseCheckoutConfigured
+  // Payment Links can't carry per-checkout metadata, but they DO pass a
+  // client_reference_id query param through to the Checkout Session — so
+  // when the signed-in account is known, stamp it onto any payment-link URL
+  // we hand out. (The webhook's email fallback in billingLink.js is the
+  // safety net when even this is missing.)
+  const withClientReference = (url) => {
+    if (!accountId || !url || !url.startsWith("http")) return url;
+    return `${url}${url.includes("?") ? "&" : "?"}client_reference_id=${encodeURIComponent(accountId)}`;
+  };
+  const rawCtaHref = baseCheckoutConfigured
     ? "#"
     : subscribeIsStripePaymentLink
       ? "#"
@@ -1515,6 +1603,8 @@ app.get("/subscribe", (req, res) => {  const subscribeUrl = process.env.SUBSCRIB
           : contact
             ? "mailto:" + contact
             : "#";
+  const ctaHref = withClientReference(rawCtaHref);
+  const subscribeProUrlLinked = withClientReference(subscribeProUrl);
   const ctaText = hasStripe ? "Subscribe to Replyr" : "Contact us to subscribe";
   res.set("Content-Type", "text/html; charset=utf-8");
   res.send(`
@@ -1605,7 +1695,7 @@ app.get("/subscribe", (req, res) => {  const subscribeUrl = process.env.SUBSCRIB
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
-  <div class="subscribe-page" data-account-id="${escapeHtml(accountId)}" data-fallback-url="${escapeHtml(ctaHref)}" data-base-requires-account="${basePlanNeedsSignIn ? "1" : "0"}" data-pro-url="${escapeHtml(subscribeProUrl)}" data-pro-use-checkout="${hasProPrice ? "1" : "0"}">
+  <div class="subscribe-page" data-account-id="${escapeHtml(accountId)}" data-fallback-url="${escapeHtml(ctaHref)}" data-base-requires-account="${basePlanNeedsSignIn ? "1" : "0"}" data-pro-url="${escapeHtml(subscribeProUrlLinked)}" data-pro-use-checkout="${hasProPrice ? "1" : "0"}">
     <header class="brand">
       <div class="brand-icon" aria-hidden="true">💬</div>
       <span class="brand-name">Replyr</span>
@@ -2769,7 +2859,7 @@ app.get("/businesses", async (req, res, next) => {
       const list = await getAllBusinesses();
       const businesses = Object.values(list).map((b) => ({
         ...b,
-        gratisAccess: isGratisAccount(b.accountId)
+        gratisAccess: isGratisAccount(b.accountId) || !!b.gratisAccess
       }));
       return res.json(businesses);
     }
@@ -2784,7 +2874,7 @@ app.get("/businesses", async (req, res, next) => {
     res.json([
       {
         ...business,
-        gratisAccess: isGratisAccount(business.accountId)
+        gratisAccess: isGratisAccount(business.accountId) || !!business.gratisAccess
       }
     ]);
   } catch (err) {
@@ -2804,7 +2894,7 @@ app.get("/businesses/:accountId", async (req, res, next) => {
     }
     const trialEnded =
       business.trialEndsAt && new Date(business.trialEndsAt) < new Date();
-    const gratis = isGratisAccount(accountId);
+    const gratis = isGratisAccount(accountId) || !!business.gratisAccess;
     const trialEndedNoSubscription =
       !gratis && trialEnded && !business.subscribedAt && !business.isPro;
     res.json({
@@ -2832,17 +2922,23 @@ app.patch("/businesses/:accountId", async (req, res, next) => {
     if (!existing) {
       return res.status(404).json({ error: "Business not found. Connect via /auth/google first." });
     }
-    const { autoReplyEnabled, contact, intervalMinutes, isPro, proTier, autoReplyMode, notificationEmail, weeklyDigestEnabled } = req.body || {};
+    const { autoReplyEnabled, contact, intervalMinutes, isPro, gratisAccess, proTier, autoReplyMode, notificationEmail, weeklyDigestEnabled } = req.body || {};
     const admin = isValidAdminRequest(req);
     const nextIsPro =
       admin && typeof isPro === "boolean" ? !!isPro : !!existing.isPro;
+    // Resulting complimentary state (env list, stored flag, or an admin
+    // granting it in this very save) — so granting Gratis and enabling
+    // auto-reply in one Admin save works for an expired-trial business.
+    const nextGratis =
+      isGratisAccount(accountId) ||
+      (admin && typeof gratisAccess === "boolean" ? !!gratisAccess : !!existing.gratisAccess);
     if (autoReplyEnabled === true) {
       const trialEnded =
         existing.trialEndsAt && new Date(existing.trialEndsAt) < new Date();
       if (
         trialEnded &&
         !existing.subscribedAt &&
-        !isGratisAccount(accountId) &&
+        !nextGratis &&
         !nextIsPro
       ) {
         return res.status(403).json({
@@ -2853,6 +2949,10 @@ app.patch("/businesses/:accountId", async (req, res, next) => {
     }
     const proPatch = {};
     if (admin && typeof isPro === "boolean") proPatch.isPro = !!isPro;
+    // Complimentary BASE access is admin-only too, and deliberately separate
+    // from isPro: it makes the scheduler serve the business (canAutoReply)
+    // without unlocking any Pro feature.
+    if (admin && typeof gratisAccess === "boolean") proPatch.gratisAccess = !!gratisAccess;
     if (admin && proTier !== undefined) proPatch.proTier = normalizeProTier(proTier);
 
     // Auto-reply preview mode + notification email validation

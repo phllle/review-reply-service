@@ -116,6 +116,21 @@ async function initSchema() {
   } catch (err) {
     if (err.code !== "42701") throw err;
   }
+  // The exact subscription recorded for the account (billing reconciliation
+  // diffs Stripe against the records; customer alone can't say WHICH
+  // subscription a business is on). Account-level, like stripe_customer_id.
+  try {
+    await client.query("ALTER TABLE businesses ADD COLUMN stripe_subscription_id TEXT");
+  } catch (err) {
+    if (err.code !== "42701") throw err;
+  }
+  // Complimentary base access granted from the Admin page (the per-business
+  // alternative to the REPLYR_GRATIS_ACCOUNT_IDS env list). Base only.
+  try {
+    await client.query("ALTER TABLE businesses ADD COLUMN gratis_access BOOLEAN NOT NULL DEFAULT false");
+  } catch (err) {
+    if (err.code !== "42701") throw err;
+  }
   try {
     await client.query("ALTER TABLE businesses ADD COLUMN is_pro BOOLEAN NOT NULL DEFAULT false");
   } catch (err) {
@@ -521,7 +536,7 @@ export async function writeTokens(data) {
 // --- Businesses ---
 
 const BUSINESS_COLUMNS =
-  "id, account_id, location_id, name, contact, auto_reply_enabled, interval_minutes, updated_at, free_replies_used, trial_ends_at, subscribed_at, stripe_customer_id, is_pro, pro_tier, auto_reply_mode, notification_email, weekly_digest_enabled, last_weekly_digest_at, last_digest_rating_avg, place_id, gclid, ga_client_id, utm_source, utm_medium, utm_campaign, landing_page, signup_at, preview_until, preview_choice, first_reply_at, trial_nudge_sent_at, trial_ending_sent_at, winback_sent_at, sub_cancelled_at, sub_access_ends_at, widget_token, dunning_sent_at";
+  "id, account_id, location_id, name, contact, auto_reply_enabled, interval_minutes, updated_at, free_replies_used, trial_ends_at, subscribed_at, stripe_customer_id, is_pro, pro_tier, auto_reply_mode, notification_email, weekly_digest_enabled, last_weekly_digest_at, last_digest_rating_avg, place_id, gclid, ga_client_id, utm_source, utm_medium, utm_campaign, landing_page, signup_at, preview_until, preview_choice, first_reply_at, trial_nudge_sent_at, trial_ending_sent_at, winback_sent_at, sub_cancelled_at, sub_access_ends_at, widget_token, dunning_sent_at, stripe_subscription_id, gratis_access";
 
 function rowToBusiness(row) {
   return {
@@ -561,7 +576,9 @@ function rowToBusiness(row) {
     subCancelledAt: row.sub_cancelled_at ? new Date(row.sub_cancelled_at).toISOString() : null,
     subAccessEndsAt: row.sub_access_ends_at ? new Date(row.sub_access_ends_at).toISOString() : null,
     widgetToken: row.widget_token ?? null,
-    dunningSentAt: row.dunning_sent_at ? new Date(row.dunning_sent_at).toISOString() : null
+    dunningSentAt: row.dunning_sent_at ? new Date(row.dunning_sent_at).toISOString() : null,
+    stripeSubscriptionId: row.stripe_subscription_id ?? null,
+    gratisAccess: row.gratis_access ?? false
   };
 }
 
@@ -666,6 +683,8 @@ export async function upsertBusinessInDb(config) {
   const subAccessEndsAt = config.subAccessEndsAt !== undefined ? config.subAccessEndsAt : existing?.subAccessEndsAt ?? null;
   const widgetToken = config.widgetToken !== undefined ? config.widgetToken : existing?.widgetToken ?? null;
   const dunningSentAt = config.dunningSentAt !== undefined ? config.dunningSentAt : existing?.dunningSentAt ?? null;
+  const stripeSubscriptionId = config.stripeSubscriptionId !== undefined ? config.stripeSubscriptionId : existing?.stripeSubscriptionId ?? null;
+  const gratisAccess = config.gratisAccess !== undefined ? config.gratisAccess : existing?.gratisAccess ?? false;
   const row = {
     account_id: config.accountId,
     location_id: config.locationId,
@@ -702,14 +721,16 @@ export async function upsertBusinessInDb(config) {
     sub_cancelled_at: subCancelledAt,
     sub_access_ends_at: subAccessEndsAt,
     widget_token: widgetToken,
-    dunning_sent_at: dunningSentAt
+    dunning_sent_at: dunningSentAt,
+    stripe_subscription_id: stripeSubscriptionId,
+    gratis_access: gratisAccess
   };
   await getPool().query(
-    `INSERT INTO businesses (account_id, location_id, name, contact, auto_reply_enabled, interval_minutes, updated_at, free_replies_used, trial_ends_at, subscribed_at, stripe_customer_id, is_pro, pro_tier, auto_reply_mode, notification_email, weekly_digest_enabled, last_weekly_digest_at, last_digest_rating_avg, place_id, gclid, ga_client_id, utm_source, utm_medium, utm_campaign, landing_page, signup_at, preview_until, preview_choice, first_reply_at, trial_nudge_sent_at, trial_ending_sent_at, winback_sent_at, sub_cancelled_at, sub_access_ends_at, widget_token, dunning_sent_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36)
+    `INSERT INTO businesses (account_id, location_id, name, contact, auto_reply_enabled, interval_minutes, updated_at, free_replies_used, trial_ends_at, subscribed_at, stripe_customer_id, is_pro, pro_tier, auto_reply_mode, notification_email, weekly_digest_enabled, last_weekly_digest_at, last_digest_rating_avg, place_id, gclid, ga_client_id, utm_source, utm_medium, utm_campaign, landing_page, signup_at, preview_until, preview_choice, first_reply_at, trial_nudge_sent_at, trial_ending_sent_at, winback_sent_at, sub_cancelled_at, sub_access_ends_at, widget_token, dunning_sent_at, stripe_subscription_id, gratis_access)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38)
      ON CONFLICT (account_id, location_id) DO UPDATE SET
-       name = $3, contact = $4, auto_reply_enabled = $5, interval_minutes = $6, updated_at = $7, free_replies_used = $8, trial_ends_at = $9, subscribed_at = $10, stripe_customer_id = $11, is_pro = $12, pro_tier = $13, auto_reply_mode = $14, notification_email = $15, weekly_digest_enabled = $16, last_weekly_digest_at = $17, last_digest_rating_avg = $18, place_id = $19, gclid = $20, ga_client_id = $21, utm_source = $22, utm_medium = $23, utm_campaign = $24, landing_page = $25, signup_at = $26, preview_until = $27, preview_choice = $28, first_reply_at = $29, trial_nudge_sent_at = $30, trial_ending_sent_at = $31, winback_sent_at = $32, sub_cancelled_at = $33, sub_access_ends_at = $34, widget_token = $35, dunning_sent_at = $36`,
-    [row.account_id, row.location_id, row.name, row.contact, row.auto_reply_enabled, row.interval_minutes, row.updated_at, row.free_replies_used, row.trial_ends_at, row.subscribed_at, row.stripe_customer_id, row.is_pro, row.pro_tier, row.auto_reply_mode, row.notification_email, row.weekly_digest_enabled, row.last_weekly_digest_at, row.last_digest_rating_avg, row.place_id, row.gclid, row.ga_client_id, row.utm_source, row.utm_medium, row.utm_campaign, row.landing_page, row.signup_at, row.preview_until, row.preview_choice, row.first_reply_at, row.trial_nudge_sent_at, row.trial_ending_sent_at, row.winback_sent_at, row.sub_cancelled_at, row.sub_access_ends_at, row.widget_token, row.dunning_sent_at]
+       name = $3, contact = $4, auto_reply_enabled = $5, interval_minutes = $6, updated_at = $7, free_replies_used = $8, trial_ends_at = $9, subscribed_at = $10, stripe_customer_id = $11, is_pro = $12, pro_tier = $13, auto_reply_mode = $14, notification_email = $15, weekly_digest_enabled = $16, last_weekly_digest_at = $17, last_digest_rating_avg = $18, place_id = $19, gclid = $20, ga_client_id = $21, utm_source = $22, utm_medium = $23, utm_campaign = $24, landing_page = $25, signup_at = $26, preview_until = $27, preview_choice = $28, first_reply_at = $29, trial_nudge_sent_at = $30, trial_ending_sent_at = $31, winback_sent_at = $32, sub_cancelled_at = $33, sub_access_ends_at = $34, widget_token = $35, dunning_sent_at = $36, stripe_subscription_id = $37, gratis_access = $38`,
+    [row.account_id, row.location_id, row.name, row.contact, row.auto_reply_enabled, row.interval_minutes, row.updated_at, row.free_replies_used, row.trial_ends_at, row.subscribed_at, row.stripe_customer_id, row.is_pro, row.pro_tier, row.auto_reply_mode, row.notification_email, row.weekly_digest_enabled, row.last_weekly_digest_at, row.last_digest_rating_avg, row.place_id, row.gclid, row.ga_client_id, row.utm_source, row.utm_medium, row.utm_campaign, row.landing_page, row.signup_at, row.preview_until, row.preview_choice, row.first_reply_at, row.trial_nudge_sent_at, row.trial_ending_sent_at, row.winback_sent_at, row.sub_cancelled_at, row.sub_access_ends_at, row.widget_token, row.dunning_sent_at, row.stripe_subscription_id, row.gratis_access]
   );
   return rowToBusiness(row);
 }
