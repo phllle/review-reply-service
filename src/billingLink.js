@@ -18,6 +18,11 @@
  * - classifyBillingMismatches (pure): diff Stripe's active subscriptions
  *   against the business records (orphan subscriptions, stale records,
  *   paid-but-not-recorded) for the daily reconciliation digest.
+ * - classifySilentBusinesses (pure): the service-side twin — a business
+ *   can be perfectly recorded as subscribed and still receive nothing
+ *   (dead Google token, scheduler skipping it). Flags subscribed,
+ *   auto-reply-enabled businesses whose unreplied reviews have sat
+ *   unanswered past the threshold, judged from coverage rows.
  * - Operator email + runBillingReconciliation: the IO shell. Everything is
  *   best-effort and never throws, following billingGuard.js /
  *   signupNotify.js: a billing safety net must never break a webhook or
@@ -27,6 +32,8 @@
 import Stripe from "stripe";
 import { getAllBusinesses } from "./businesses.js";
 import { signupNotifyRecipient } from "./signupNotify.js";
+import { buildCoverageRow } from "./coverage.js";
+import { listReviews } from "./google.js";
 
 const oneLine = (s) => String(s ?? "").replace(/[\r\n]+/g, " ").trim();
 const normEmail = (s) => String(s ?? "").trim().toLowerCase() || null;
@@ -137,6 +144,57 @@ export function classifyBillingMismatches({ stripeSubscriptions, businesses } = 
   return findings;
 }
 
+/**
+ * Pure: flag subscribed businesses that are paying but receiving no
+ * service. Judged per location row (auto-reply is per location): the
+ * business record must have subscribedAt set and autoReplyEnabled on, the
+ * coverage row must have fetched successfully (an errored row proves
+ * nothing — the business is skipped, never flagged), and at least one
+ * unreplied review must be older than thresholdHours. unrepliedCount
+ * counts only those stale unreplied reviews — the evidence of silence —
+ * and oldestUnrepliedAt is the oldest one's creation time.
+ *
+ * @returns {Array<{ kind: "paid_but_silent", accountId, businessName,
+ *                   unrepliedCount, oldestUnrepliedAt }>}
+ */
+export function classifySilentBusinesses(coverageRows, businesses, { now = new Date(), thresholdHours = 48 } = {}) {
+  const rows = Array.isArray(coverageRows) ? coverageRows : [];
+  const byLocation = new Map();
+  for (const b of businessList(businesses)) {
+    if (b.accountId && b.locationId) byLocation.set(`${b.accountId}::${b.locationId}`, b);
+  }
+  const thresholdMs = thresholdHours * 60 * 60 * 1000;
+  const findings = [];
+  for (const row of rows) {
+    if (!row || row.error) continue;
+    const business = byLocation.get(`${row.accountId}::${row.locationId}`);
+    if (!business || !business.subscribedAt || business.autoReplyEnabled !== true) continue;
+    let staleCount = 0;
+    let oldest = null;
+    for (const review of row.unreplied || []) {
+      const created = review?.createTime ? new Date(review.createTime) : null;
+      if (!created || Number.isNaN(created.getTime())) continue;
+      if (now.getTime() - created.getTime() > thresholdMs) {
+        staleCount += 1;
+        if (!oldest || created < oldest) oldest = created;
+      }
+    }
+    if (staleCount > 0) {
+      findings.push({
+        kind: "paid_but_silent",
+        accountId: business.accountId,
+        businessName: business.name || row.name || null,
+        unrepliedCount: staleCount,
+        oldestUnrepliedAt: oldest.toISOString()
+      });
+    }
+  }
+  findings.sort((a, b) =>
+    a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : String(a.businessName || "").localeCompare(String(b.businessName || ""))
+  );
+  return findings;
+}
+
 // --- Operator email (same Resend pattern as signupNotify.js) ----------------
 
 const ADMIN_LINE = "Admin: https://replyr.pro/admin";
@@ -192,6 +250,8 @@ export function buildBillingReconciliationEmail({ findings = [], now = new Date(
       lines.push(`- STALE RECORD: account ${f.accountId} is recorded as subscribed (Stripe customer ${f.customerId}) but that customer has no active subscription in Stripe.`);
     } else if (f.kind === "paid_not_recorded") {
       lines.push(`- PAID, NOT RECORDED: account ${f.accountId} has a Stripe customer on file but no subscription recorded — check whether they are paying without being served.`);
+    } else if (f.kind === "paid_but_silent") {
+      lines.push(`- PAID BUT SILENT: ${oneLine(f.businessName) || "unknown business"} (account ${oneLine(f.accountId)}) is subscribed with auto-reply on, but ${f.unrepliedCount} review${f.unrepliedCount === 1 ? " has" : "s have"} sat unreplied for over 48 hours (oldest ${oneLine(f.oldestUnrepliedAt) || "—"}). They are paying and not being served — check their Google connection and scheduler eligibility.`);
     } else {
       lines.push(`- ${oneLine(f.kind)}: account ${oneLine(f.accountId) || "—"}, customer ${oneLine(f.customerId) || "—"}`);
     }
@@ -262,13 +322,43 @@ export function _resetBillingReconciliationGate() {
 }
 
 /**
+ * IO shell for the silent-business check: build coverage rows ONLY for
+ * subscribed, auto-reply-enabled businesses (bounding the Google fetches
+ * to the accounts that should be receiving service), then judge them with
+ * the pure classifier. A failed fetch lands in the row's `error` field and
+ * the classifier skips it. Never throws.
+ */
+async function collectSilentFindings(businessesObj, { now, logger, deps }) {
+  const eligible = businessList(businessesObj).filter(
+    (b) => b.subscribedAt && b.autoReplyEnabled === true && b.accountId && b.locationId
+  );
+  if (!eligible.length) return [];
+  const fetchReviews = deps.listReviews || listReviews;
+  const rows = [];
+  for (const business of eligible) {
+    let reviews = [];
+    let error = null;
+    try {
+      reviews = (await fetchReviews(business.accountId, business.locationId)) || [];
+    } catch (err) {
+      error = err?.message || String(err);
+      logger?.warn?.({ err, accountId: business.accountId }, "Billing reconciliation: could not list reviews for silent check");
+    }
+    rows.push(buildCoverageRow({ business, reviews, error, now }));
+  }
+  return classifySilentBusinesses(rows, businessesObj, { now });
+}
+
+/**
  * Daily reconciliation entry point (called from the hourly campaign
  * scheduler tick in index.js; self-gates to ~daily). Lists Stripe's
  * active + trialing subscriptions, diffs them against the business
- * records, and sends ONE operator digest email when anything mismatches.
- * Clean = silent. Never throws.
+ * records, checks subscribed businesses for silent non-service, and sends
+ * ONE operator digest email when anything is found. Clean = silent.
+ * Never throws.
  *
- * `deps` is injectable for tests: { stripe, getAllBusinesses, send, env, force }.
+ * `deps` is injectable for tests: { stripe, getAllBusinesses, send, env,
+ * force, listReviews }.
  */
 export async function runBillingReconciliation(logger = console, { now = new Date(), deps = {} } = {}) {
   try {
@@ -287,6 +377,13 @@ export async function runBillingReconciliation(logger = console, { now = new Dat
     const loadAll = deps.getAllBusinesses || getAllBusinesses;
     const businessesObj = await loadAll();
     const findings = classifyBillingMismatches({ stripeSubscriptions: subs, businesses: businessesObj });
+    // Service-side check, kept failure-isolated: a broken Google fetch
+    // must never suppress the billing diff (or vice versa).
+    try {
+      findings.push(...(await collectSilentFindings(businessesObj, { now, logger, deps })));
+    } catch (err) {
+      logger?.warn?.({ err }, "Billing reconciliation: silent-business check failed");
+    }
     if (!findings.length) {
       logger?.info?.("Billing reconciliation: Stripe and Replyr records agree");
       return { ran: true, findings: [], emailed: false };
