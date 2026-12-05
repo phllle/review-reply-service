@@ -31,7 +31,6 @@
 
 import Stripe from "stripe";
 import { getAllBusinesses } from "./businesses.js";
-import { signupNotifyRecipient } from "./signupNotify.js";
 import { buildCoverageRow } from "./coverage.js";
 import { listReviews } from "./google.js";
 
@@ -261,13 +260,25 @@ export function buildBillingReconciliationEmail({ findings = [], now = new Date(
 }
 
 /**
- * Send one operator email (recipient: SIGNUP_NOTIFY_EMAIL, falling back to
- * ALERT_EMAIL — the same inbox as the trial-signup notifications).
- * Returns { sent, reason }. Never throws.
+ * Resolve the billing operator inbox. BILLING_ALERT_EMAIL wins when set;
+ * when it is unset, billing mail defaults to hello@replyr.pro. Setting
+ * BILLING_ALERT_EMAIL=off disables billing mail. Billing mail never falls
+ * back to the signup-notification recipients (SIGNUP_NOTIFY_EMAIL /
+ * ALERT_EMAIL).
+ */
+export function billingAlertRecipient(env = process.env) {
+  const raw = (env.BILLING_ALERT_EMAIL ?? "").trim();
+  if (/^off$/i.test(raw)) return null;
+  return raw || "hello@replyr.pro";
+}
+
+/**
+ * Send one billing operator email to the Replyr business inbox resolved by
+ * billingAlertRecipient. Returns { sent, reason }. Never throws.
  */
 export async function sendBillingOperatorEmail({ subject, text, logger = console, env = process.env, send } = {}) {
   try {
-    const to = signupNotifyRecipient(env);
+    const to = billingAlertRecipient(env);
     if (!to) return { sent: false, reason: "no-recipient" };
     const apiKey = (env.RESEND_API_KEY ?? "").trim();
     if (!apiKey && !send) return { sent: false, reason: "no-resend-key" };
