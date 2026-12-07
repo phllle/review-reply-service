@@ -128,7 +128,15 @@ function createOAuthClient() {
   return client;
 }
 
-/** @param {{ returnTo?: string|null }} [options] - relative path + query only, e.g. /connected?accountId=1&subscribed=1 */
+/**
+ * @param {{ returnTo?: string|null, prompt?: string }} [options]
+ * returnTo: relative path + query only, e.g. /connected?accountId=1&subscribed=1
+ * prompt: allowlisted — only the exact value "select_account" is honoured
+ * (it makes Google show its account chooser, which is how a user who
+ * connected the wrong Google account recovers from /no-business). Every
+ * other value keeps the historical behaviour: prompt=consent, so the
+ * consent screen (and its offline-access grant) is always shown.
+ */
 export async function getAuthUrl(options = {}) {
   const client = createOAuthClient();
   // openid + email yield an id_token whose payload includes the user's email.
@@ -140,10 +148,11 @@ export async function getAuthUrl(options = {}) {
     "email"
   ];
   const returnTo = options.returnTo && String(options.returnTo).trim().startsWith("/") ? String(options.returnTo).trim() : null;
+  const prompt = options.prompt === "select_account" ? "select_account" : "consent";
   const state = await generateState(returnTo);
   const url = client.generateAuthUrl({
     access_type: "offline",
-    prompt: "consent",
+    prompt,
     scope: scopes,
     state
   });
