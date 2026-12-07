@@ -129,3 +129,22 @@ export function fireFirstReplyPosted(business, opts = {}) {
     eventId: business?.accountId || null
   });
 }
+
+/**
+ * Funnel instrumentation: a visitor clicked a Connect button and was sent
+ * into Google OAuth (GET /auth/google). There is no business record yet,
+ * so the event rides on whatever attribution the landing pages captured
+ * (the replyr_attr cookie's ga_client_id + gclid, via attribution.js).
+ * Without a captured client ID the send skips silently, exactly like the
+ * other events — and sendGaEvent never throws, so the OAuth redirect is
+ * never delayed or broken by analytics.
+ *
+ * @param {{ gaClientId?: string|null, gclid?: string|null }|null} attribution
+ *   The sanitized object returned by attributionFromRequest(), or null.
+ */
+export function fireConnectStarted(attribution, opts = {}) {
+  const business = attribution
+    ? { gaClientId: attribution.gaClientId || null, gclid: attribution.gclid || null }
+    : null;
+  return sendGaEvent({ ...opts, business, name: "connect_started" });
+}

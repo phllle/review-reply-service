@@ -79,7 +79,7 @@ import { verifyCancelToken, previewUntilFrom, effectiveAutoReplyMode } from "./r
 import { googleTagHeadHtml, googleTagBootstrapJs } from "./analytics.js";
 import { metaPixelHeadHtml, metaPixelBootstrapJs } from "./metaPixel.js";
 import { attributionFromRequest } from "./attribution.js";
-import { fireTrialStart, fireSubscriptionPaid } from "./gaEvents.js";
+import { fireTrialStart, fireSubscriptionPaid, fireConnectStarted } from "./gaEvents.js";
 import { fireMetaTrialStart } from "./metaEvents.js";
 import { sendWelcomeEmail } from "./onboardingEmails.js";
 import { verticalPageHtml } from "./views/verticalPages.js";
@@ -1105,13 +1105,15 @@ app.get("/no-business", (req, res) => {
   res.set("Content-Type", "text/html; charset=utf-8");
   const body = isNoLocation
     ? `    <h1>No <em>business location</em> yet</h1>
-    <p>Your Google account is connected, but there’s no business location linked yet. Replyr needs a Google Business Profile (and at least one location) to reply to reviews.</p>
-    <p>Create or complete your <a href="https://business.google.com" target="_blank" rel="noopener">Google Business Profile</a>, then try connecting again.</p>
+    <p><strong>Connected with the wrong Google account?</strong> Your Google account is connected, but there’s no business location linked to it. Business locations often live under a different Google account than the one you’d expect — a personal account, or one a manager or agency set up. If that might be you, sign in with the other account:</p>
+    <p style="margin-top:18px"><a href="/auth/google?prompt=select_account" class="doc-btn">Try a different Google account</a></p>
+    <p style="margin-top:18px">If the account was the right one, Replyr needs a Google Business Profile (and at least one location) to reply to reviews. Create or complete your <a href="https://business.google.com" target="_blank" rel="noopener">Google Business Profile</a>, then try connecting again.</p>
     <p style="margin-top:18px"><a href="/" class="doc-btn">← Back to Replyr</a></p>
     <p style="margin-top:14px;font-size:13px;"><a href="/contact">Contact us</a></p>`
     : `    <h1>No <em>Google Business Profile</em></h1>
-    <p>Replyr works with <strong>Google Business Profile</strong>. The Google account you signed in with doesn’t have access to any business profile (or doesn’t own or manage one).</p>
-    <p>If you have a business, create or claim your listing at <a href="https://business.google.com" target="_blank" rel="noopener">business.google.com</a>, then connect again. If you were just exploring, no problem — you can go back to the homepage.</p>
+    <p><strong>Connected with the wrong Google account?</strong> The Google account you signed in with doesn’t have access to any business profile. Business listings often live under a different Google account than the one you’d expect — a personal account, or one a manager or agency set up. If that might be you, sign in with the other account:</p>
+    <p style="margin-top:18px"><a href="/auth/google?prompt=select_account" class="doc-btn">Try a different Google account</a></p>
+    <p style="margin-top:18px">If you don’t have a listing yet, create or claim it at <a href="https://business.google.com" target="_blank" rel="noopener">business.google.com</a>, then connect again. If you were just exploring, no problem — you can go back to the homepage.</p>
     <p style="margin-top:18px"><a href="/" class="doc-btn">← Back to Replyr</a></p>
     <p style="margin-top:14px;font-size:13px;"><a href="/contact">Contact us</a></p>`;
   res.send(darkShellHtml({
@@ -2386,7 +2388,18 @@ app.get("/auth/google", authRouteLimiter, async (req, res, next) => {
   try {
     const returnToRaw = (req.query.return_to && String(req.query.return_to).trim()) || "";
     const returnTo = returnToRaw.startsWith("/") && !returnToRaw.startsWith("//") ? returnToRaw : null;
-    const url = await getAuthUrl({ returnTo });
+    // Funnel instrumentation: count Connect starts server-side — the
+    // browser pixel only fires after cookie consent, so it undercounts
+    // the top of the funnel. Fire-and-forget: sendGaEvent never throws
+    // and this is never awaited, so analytics can't delay or break the
+    // OAuth redirect.
+    fireConnectStarted(attributionFromRequest(req), { logger: req.log }).catch(() => {});
+    // Only the exact allowlisted value is passed through (getAuthUrl
+    // enforces the same allowlist): the /no-business recovery button
+    // links here with prompt=select_account so a user who connected the
+    // wrong Google account gets Google's account chooser.
+    const prompt = req.query.prompt === "select_account" ? "select_account" : undefined;
+    const url = await getAuthUrl({ returnTo, prompt });
     res.redirect(url);
   } catch (err) {
     req.log.error(err, "Failed to get Google auth URL");
