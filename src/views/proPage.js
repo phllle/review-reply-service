@@ -316,7 +316,8 @@ export function renderProPage({ accountId, birthday, escapeHtml }) {
           <span class="toggle-label">Send SMS (when contact has phone)</span>
         </div>
       </div>
-      <p class="field-hint" style="margin-top:0.35rem;margin-bottom:0">SMS allows up to 160 characters for your message (plus a required "Reply STOP to opt out." footer). Messages over 137 chars send as 2 segments (~2¢ per recipient instead of ~1¢).</p>
+      <p class="field-hint" style="margin-top:0.35rem;margin-bottom:0">SMS allows up to 160 characters for your message (plus a required "Reply STOP to opt out." footer). Your plan includes monthly SMS credits (1 credit = 1 text segment); extra credits are 3¢ each, added to your next invoice.</p>
+      <p id="event-detail-quote" class="field-hint" style="margin-top:0.35rem" aria-live="polite"></p>
       <button type="button" class="btn btn-primary" id="event-detail-save">Save and confirm</button>
       <span id="event-detail-msg" class="pro-msg" aria-live="polite"></span>
     </div>
@@ -369,7 +370,8 @@ export function renderProPage({ accountId, birthday, escapeHtml }) {
         <span class="toggle-label">Send SMS (when contact has phone)</span>
       </div>
     </div>
-    <p class="field-hint" style="margin-top:0.35rem;margin-bottom:0">SMS allows up to 160 characters for your message (plus a required "Reply STOP to opt out." footer). Messages over 137 chars send as 2 segments (~2¢ per recipient instead of ~1¢).</p>
+    <p class="field-hint" style="margin-top:0.35rem;margin-bottom:0">SMS allows up to 160 characters for your message (plus a required "Reply STOP to opt out." footer). Your plan includes monthly SMS credits (1 credit = 1 text segment); extra credits are 3¢ each, added to your next invoice.</p>
+    <p id="oneoff-quote" class="field-hint" style="margin-top:0.35rem" aria-live="polite"></p>
     <button type="button" class="btn btn-primary" id="oneoff-schedule">Schedule campaign</button>
     <span id="oneoff-msg" class="pro-msg" aria-live="polite"></span>
     <div class="scheduled-oneoffs">
@@ -683,6 +685,7 @@ export function proScript() {
       var sendEmail = sendEmailEl ? sendEmailEl.checked : true;
       var sendSms = sendSmsEl ? sendSmsEl.checked : true;
       var msgEl = document.getElementById("event-detail-msg");
+      if (sendSms && !confirmOverage("event")) return;
       eventDetailSave.disabled = true;
       if (msgEl) msgEl.textContent = "";
       fetch("/pro/events/" + key + "/" + year + "?accountId=" + encodeURIComponent(accountId), {
@@ -882,6 +885,7 @@ export function proScript() {
       var sendSmsEl = document.getElementById("oneoff-send-sms");
       var sendEmail = sendEmailEl ? sendEmailEl.checked : true;
       var sendSms = sendSmsEl ? sendSmsEl.checked : true;
+      if (sendSms && !confirmOverage("oneoff")) return;
       oneoffSchedule.disabled = true;
       fetch("/pro/one-off", {
         method: "POST",
@@ -898,6 +902,64 @@ export function proScript() {
         var m = document.getElementById("oneoff-msg"); m.textContent = "Failed."; m.className = "pro-msg err";
       }).finally(function() { oneoffSchedule.disabled = false; });
     };
+  }
+
+
+  // Pre-send SMS quote: live estimate from /pro/campaign-quote, and the
+  // overage charge is included in the confirm step when it applies.
+  var lastQuotes = { event: null, oneoff: null };
+  function quoteText(q) {
+    if (!q || q.error) return "";
+    var t = "SMS estimate: " + q.recipientCount + " recipients × " + q.segmentsPerMessage +
+      " segment" + (q.segmentsPerMessage === 1 ? "" : "s") + " = " + q.totalCredits + " credits" +
+      " (" + q.includedRemaining + " included credits left this month).";
+    if (q.overageCredits > 0) {
+      t += q.billable
+        ? " Overage: " + q.overageCredits + " credits = $" + Number(q.overageDollars).toFixed(2) + " on your next invoice."
+        : " Texts beyond your included credits will be skipped.";
+    }
+    return t;
+  }
+  function wireQuote(kind, messageId, offerId, quoteId, smsToggleId) {
+    var msgEl = document.getElementById(messageId);
+    var quoteEl = document.getElementById(quoteId);
+    if (!msgEl || !quoteEl) return;
+    var timer = null;
+    function refresh() {
+      var smsEl = smsToggleId ? document.getElementById(smsToggleId) : null;
+      if (smsEl && !smsEl.checked) { quoteEl.textContent = ""; lastQuotes[kind] = null; return; }
+      var messageText = msgEl.value || "";
+      if (!messageText.trim()) { quoteEl.textContent = ""; lastQuotes[kind] = null; return; }
+      var offerEl = offerId ? document.getElementById(offerId) : null;
+      fetch("/pro/campaign-quote", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accountId: accountId, messageText: messageText, offerText: offerEl ? offerEl.value : "" })
+      }).then(function(r) { return r.json(); }).then(function(q) {
+        lastQuotes[kind] = q && !q.error ? q : null;
+        quoteEl.textContent = quoteText(q);
+      }).catch(function() {});
+    }
+    function debounced() { clearTimeout(timer); timer = setTimeout(refresh, 400); }
+    msgEl.addEventListener("input", debounced);
+    var offerEl2 = offerId ? document.getElementById(offerId) : null;
+    if (offerEl2) offerEl2.addEventListener("input", debounced);
+    var smsEl2 = smsToggleId ? document.getElementById(smsToggleId) : null;
+    if (smsEl2) smsEl2.addEventListener("change", refresh);
+    refresh();
+  }
+  wireQuote("event", "event-detail-message", "event-detail-offer", "event-detail-quote", "event-detail-send-sms");
+  wireQuote("oneoff", "oneoff-body", null, "oneoff-quote", "oneoff-send-sms");
+  function confirmOverage(kind) {
+    var q = lastQuotes[kind];
+    if (!q || !(q.overageCredits > 0) || !q.billable) return true;
+    return window.confirm(
+      "This campaign's texts use an estimated " + q.totalCredits + " SMS credits. " +
+      q.overageCredits + " credits beyond your included " + (q.includedCredits || 500) + " will be billed at 3¢ each " +
+      "($" + Number(q.overageDollars).toFixed(2) + ") on your next Replyr Pro invoice. " +
+      "Only texts actually sent are charged. Continue?"
+    );
   }
 
   // SMS body budget: 160 chars + 23-char STOP footer = 183 total (2 GSM segments)
@@ -923,7 +985,7 @@ export function proScript() {
           text = ta.value;
         }
         var s = smsSegments(text);
-        counter.textContent = s.chars + " / " + SMS_HARD_CAP + " chars · " + s.segs + " SMS segment" + (s.segs === 1 ? "" : "s") + " (~" + s.segs + "¢ per recipient)";
+        counter.textContent = s.chars + " / " + SMS_HARD_CAP + " chars · " + s.segs + " SMS segment" + (s.segs === 1 ? "" : "s") + " (" + s.segs + " credit" + (s.segs === 1 ? "" : "s") + " per recipient)";
         if (s.chars > SMS_SOFT_WARN) {
           counter.style.color = "#e67e22";
         } else {

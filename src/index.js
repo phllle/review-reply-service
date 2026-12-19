@@ -55,7 +55,8 @@ import multer from "multer";
 import Stripe from "stripe";
 import { runWeeklyDigests, verifyDigestUnsubToken } from "./weeklyDigest.js";
 import { runLifecycleEmails, cancellationPatchFromSubscription, handlePaymentFailed, dunningClearPatch } from "./lifecycleEmails.js";
-import { getCurrentMonthKey, getIncludedSmsForTier, normalizeProTier } from "./proPlan.js";
+import { getCurrentMonthKey, getIncludedSmsForTier, normalizeProTier, OVERAGE_CENTS_PER_CREDIT } from "./proPlan.js";
+import { computeCampaignQuote } from "./campaignQuote.js";
 import * as sentry from "./sentry.js";
 import {
   getProPriceIds,
@@ -959,7 +960,7 @@ async function stripeWebhook(req, res) {
 }
 
 // Create Stripe Checkout Session (so we can pass accountId and get it back in webhook).
-// Body: { accountId, plan?: '', 'pro', 'pro_starter', 'pro_growth', 'pro_scale' }.
+// Body: { accountId, plan?: '', 'pro', 'pro_starter', 'pro_growth', 'pro_scale' }
 app.post("/create-checkout-session", aiCampaignLimiter, async (req, res, next) => {
   try {
     const { accountId, plan } = req.body || {};
@@ -1360,7 +1361,7 @@ app.get("/connected", async (req, res, next) => {
     </div>
     <div class="pro-stat-badges">
       <span class="contacts-badge" id="pro-contacts-count">0 contacts</span>
-      <span class="contacts-badge" id="pro-sms-usage-badge">SMS this month: --/--</span>
+      <span class="contacts-badge" id="pro-sms-usage-badge">SMS credits this month: --/--</span>
     </div>
   </div>
   <p id="pro-sms-usage-msg" class="connected-msg" aria-live="polite" style="margin-top:10px"></p>
@@ -1374,7 +1375,7 @@ app.get("/connected", async (req, res, next) => {
   <div id="pro-customers-list-wrap" style="display:none;margin-top:16px;overflow-x:auto"><table class="pro-customers-table" id="pro-customers-table"><thead><tr><th>Email</th><th>First name</th><th>Birthday</th><th>Phone</th><th>Status</th></tr></thead><tbody id="pro-customers-tbody"></tbody></table><div id="pro-customers-pagination" style="margin-top:10px;font-size:13px;color:var(--muted)"></div></div>
   <div class="pro-manage-row"><a href="/pro?accountId=${encodeURIComponent(accountId)}" class="manage-link manage-link-block">🗓 Manage campaigns <span class="manage-link-sub">(birthday, events, one-off)</span> →</a></div>`
     : `<div class="card-desc" style="margin-bottom:12px">Replyr Pro turns your customer list into automated, personal outreach. This is included in <strong>Replyr Pro</strong>.</div>
-  <ul class="pro-benefits"><li><strong>Customer database</strong> — Upload a CSV (email, name, birthday, phone). We store it securely per business.</li><li><strong>Birthday messages</strong> — We automatically email and text customers on their birthday. Add a coupon or any offer you choose.</li><li><strong>Holiday & event campaigns</strong> — Mothers Day, Fathers Day, and more by email and SMS. You pick the discount or message.</li><li><strong>Your voice or ours</strong> — Curate the message yourself or let Replyr write it.</li><li><strong>Sent on your behalf</strong> — Messages go out with your business name (email and SMS); replies go to your contact email.</li><li><strong>Review requests</strong> — After a visit, text customers a Google review link. Uses your monthly SMS.</li></ul>
+  <ul class="pro-benefits"><li><strong>Customer database</strong> — Upload a CSV (email, name, birthday, phone). We store it securely per business.</li><li><strong>Birthday messages</strong> — We automatically email and text customers on their birthday. Add a coupon or any offer you choose.</li><li><strong>Holiday & event campaigns</strong> — Mothers Day, Fathers Day, and more by email and SMS. You pick the discount or message.</li><li><strong>Your voice or ours</strong> — Curate the message yourself or let Replyr write it.</li><li><strong>Sent on your behalf</strong> — Messages go out with your business name (email and SMS); replies go to your contact email.</li><li><strong>Review requests</strong> — After a visit, text customers a Google review link. Uses your monthly SMS credits (500–10,000 included by plan, then 3¢ per credit).</li></ul>
   <p class="card-desc" style="margin-bottom:8px">By uploading and sending you confirm you have permission to email and text those contacts. We send email to contacts with an address; if SMS is enabled, we also send a short text to contacts with a mobile number. <a href="/compliance" style="color:var(--accent2)">Compliance</a>.</p>
   <p><a href="/subscribe?accountId=${encodeURIComponent(accountId)}" class="manage-link">Upgrade to Pro →</a> to unlock the customer list and automated campaigns.</p>`}
 </div>`
@@ -1730,9 +1731,10 @@ app.get("/subscribe", (req, res) => {  const subscribeUrl = process.env.SUBSCRIB
         <li>Everything in Replyr</li>
         <li>Upload customer CSV (email, name, birthday, phone)</li>
         <li>Automated birthday, event, and one-off campaigns</li>
-        <li>Review requests after a visit (SMS, from your monthly allotment)</li>
+        <li>Review requests after a visit (SMS and email)</li>
         <li>Printable <strong>QR review cards</strong> for your counter</li>
-        <li>Includes up to <strong>500 SMS / month</strong></li>
+        <li>Includes <strong>500 SMS credits / month</strong> (1 credit = 1 text segment)</li>
+        <li>Extra credits <strong>3¢ each</strong>, quoted before every campaign send</li>
         <li>Best for <strong>under 1,000 contacts</strong></li>
       </ul>
       <div class="cta-wrap">
@@ -1747,7 +1749,8 @@ app.get("/subscribe", (req, res) => {  const subscribeUrl = process.env.SUBSCRIB
       <p class="plan-price">${escapeHtml(proGrowthPriceLabel)}</p>
       <ul class="plan-features">
         <li>Everything in Pro Starter</li>
-        <li>Includes up to <strong>1,500 SMS / month</strong> (3× Starter)</li>
+        <li>Includes <strong>1,500 SMS credits / month</strong> (3× Starter)</li>
+        <li>Extra credits <strong>3¢ each</strong>, quoted before every campaign send</li>
         <li>Best for <strong>1,000–5,000 contacts</strong></li>
         <li>Multiple monthly events + birthday automations</li>
       </ul>
@@ -1762,7 +1765,8 @@ app.get("/subscribe", (req, res) => {  const subscribeUrl = process.env.SUBSCRIB
       <p class="plan-price">${escapeHtml(proScalePriceLabel)}</p>
       <ul class="plan-features">
         <li>Everything in Pro Growth</li>
-        <li>Includes up to <strong>10,000 SMS / month</strong></li>
+        <li>Includes <strong>10,000 SMS credits / month</strong></li>
+        <li>Extra credits <strong>3¢ each</strong>, quoted before every campaign send</li>
         <li>Best for <strong>5,000+ contacts</strong></li>
         <li>Frequent, multi-channel campaign sends</li>
       </ul>
@@ -2204,23 +2208,25 @@ app.get("/connected.js", (req, res) => {
     function showSmsUsage(usage) {
       if (!proSmsUsageBadge) return;
       if (!usage || usage.error) {
-        proSmsUsageBadge.textContent = "SMS this month: --/--";
+        proSmsUsageBadge.textContent = "SMS credits this month: --/--";
         return;
       }
-      var used = Number(usage.usedSms || 0);
-      var included = Number(usage.includedSms || 0);
-      var remaining = Number(usage.remainingSms || 0);
+      var used = Number(usage.usedCredits != null ? usage.usedCredits : usage.usedSms || 0);
+      var included = Number(usage.includedCredits != null ? usage.includedCredits : usage.includedSms || 0);
+      var remaining = Number(usage.remainingCredits != null ? usage.remainingCredits : usage.remainingSms || 0);
       var pct = included > 0 ? (used / included) : 0;
-      proSmsUsageBadge.textContent = "SMS this month: " + used + "/" + included + " (" + usage.tier + ")";
+      proSmsUsageBadge.textContent = "SMS credits this month: " + used + "/" + included + " included";
       if (!proSmsUsageMsg) return;
       proSmsUsageMsg.classList.remove("ok", "err");
       if (pct >= 1) {
-        proSmsUsageMsg.textContent = "Monthly SMS limit reached. SMS sends are paused until next month or tier upgrade.";
-        proSmsUsageMsg.classList.add("err");
+        proSmsUsageMsg.textContent = usage.billable
+          ? "Included SMS credits used up. Further texts this month are billed at 3¢ per credit (1 credit = 1 text segment)."
+          : "Included SMS credits used up. SMS sends are paused until next month.";
+        if (!usage.billable) proSmsUsageMsg.classList.add("err");
       } else if (pct >= 0.8) {
-        proSmsUsageMsg.textContent = "You are at " + Math.round(pct * 100) + "% of monthly SMS (" + remaining + " remaining).";
+        proSmsUsageMsg.textContent = "You are at " + Math.round(pct * 100) + "% of included SMS credits (" + remaining + " remaining, then 3¢ per credit).";
       } else {
-        proSmsUsageMsg.textContent = "SMS remaining this month: " + remaining + ".";
+        proSmsUsageMsg.textContent = "SMS credits remaining this month: " + remaining + " (then 3¢ per credit).";
         proSmsUsageMsg.classList.add("ok");
       }
     }
@@ -3116,15 +3122,51 @@ app.get("/pro/sms-usage", async (req, res, next) => {
     if (!db.useDb()) return res.status(503).json({ error: "Database required for campaigns" });
     const monthKey = getCurrentMonthKey();
     const tier = normalizeProTier(business.proTier);
-    const includedSms = getIncludedSmsForTier(tier);
-    const usedSms = await db.getProSmsUsage(accountId, monthKey);
+    const includedCredits = getIncludedSmsForTier(tier);
+    const usedCredits = await db.getProSmsUsage(accountId, monthKey);
+    const overage = await db.getProSmsOverage(accountId, monthKey);
     res.json({
       monthKey,
       tier,
-      includedSms,
-      usedSms,
-      remainingSms: Math.max(0, includedSms - usedSms)
+      // Credits (1 credit = 1 SMS segment). includedSms/usedSms/remainingSms
+      // kept as aliases for older clients.
+      includedCredits,
+      usedCredits,
+      remainingCredits: Math.max(0, includedCredits - usedCredits),
+      overageCreditsUnbilled: overage.unbilledCredits,
+      overageCentsPerCredit: OVERAGE_CENTS_PER_CREDIT,
+      billable: !!business.stripeCustomerId,
+      includedSms: includedCredits,
+      usedSms: usedCredits,
+      remainingSms: Math.max(0, includedCredits - usedCredits)
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Pre-send SMS quote: recipients × segments = credits, minus included
+// credits remaining, priced at the overage rate. Upper bound (longest
+// first name); the actual charge only counts sent messages.
+app.post("/pro/campaign-quote", async (req, res, next) => {
+  try {
+    const { accountId, messageText, offerText } = req.body || {};
+    if (!guardBusinessAccess(req, res, accountId)) return;
+    const business = await getBusiness(accountId);
+    if (!business?.isPro) return res.status(403).json({ error: "Replyr Pro required" });
+    if (!db.useDb()) return res.status(503).json({ error: "Database required for campaigns" });
+    const contacts = await db.getProContactsForSending(accountId);
+    const usedCredits = await db.getProSmsUsage(accountId, getCurrentMonthKey());
+    const tier = normalizeProTier(business.proTier);
+    const quote = computeCampaignQuote({
+      messageText: String(messageText || ""),
+      offerText: String(offerText || ""),
+      contacts,
+      usedCredits,
+      includedCredits: getIncludedSmsForTier(tier),
+      billable: !!business.stripeCustomerId
+    });
+    res.json({ monthKey: getCurrentMonthKey(), tier, ...quote });
   } catch (err) {
     next(err);
   }
