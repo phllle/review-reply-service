@@ -18,3 +18,11 @@ test("smsUsageCapParam: finite caps pass through, junk floors at 0", () => {
   assert.equal(smsUsageCapParam(undefined), 0);
   assert.equal(smsUsageCapParam("bogus"), 0);
 });
+
+import { SMS_USAGE_RESERVE_SQL } from "../src/db.js";
+
+test("reserve SQL casts every parameter occurrence (42P08 guard)", () => {
+  const bare = SMS_USAGE_RESERVE_SQL.match(/\$\d+(?!::)/g);
+  assert.equal(bare, null, `uncast parameters: ${bare}`);
+  assert.ok(!SMS_USAGE_RESERVE_SQL.includes("::bigint"));
+});
