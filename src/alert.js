@@ -6,7 +6,7 @@
 const ALERT_EMAIL = process.env.ALERT_EMAIL?.trim();
 const ALERT_PHONE = process.env.ALERT_PHONE?.trim();
 const RESEND_API_KEY = process.env.RESEND_API_KEY?.trim();
-const FROM_EMAIL = process.env.ALERT_FROM_EMAIL?.trim() || "Replyr <onboarding@resend.dev>";
+const FROM_EMAIL = process.env.ALERT_FROM_EMAIL?.trim() || "Replyr <hello@replyr.pro>";
 const TWILIO_ACCOUNT_SID = process.env.TWILIO_ACCOUNT_SID?.trim();
 const TWILIO_AUTH_TOKEN = process.env.TWILIO_AUTH_TOKEN?.trim();
 const TWILIO_FROM_NUMBER = process.env.TWILIO_FROM_NUMBER?.trim();

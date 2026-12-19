@@ -59,7 +59,7 @@ export async function notifyTrialSignup(business, { ownerEmail = null, logger = 
     if (!to) return { sent: false, reason: "no-recipient" };
     const apiKey = (env.RESEND_API_KEY ?? "").trim();
     if (!apiKey && !send) return { sent: false, reason: "no-resend-key" };
-    const from = (env.ALERT_FROM_EMAIL ?? "").trim() || "Replyr <onboarding@resend.dev>";
+    const from = (env.ALERT_FROM_EMAIL ?? "").trim() || "Replyr <hello@replyr.pro>";
     const { subject, text } = buildSignupEmail(business, { ownerEmail });
     const message = { from, to: [to], subject, text, ...(ownerEmail ? { reply_to: oneLine(ownerEmail) } : {}) };
     if (send) {

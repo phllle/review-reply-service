@@ -108,3 +108,42 @@ test("buildCampaignReportEmail: reports credits used and overage charge", () => 
   assert.match(html, /3403<\/strong> overage credits/);
   assert.match(html, /\$102\.09/);
 });
+
+test("buildCampaignReportEmail: surfaces email failures", () => {
+  const { text, html } = buildCampaignReportEmail({
+    businessName: "Castle Nail Bar",
+    campaignLabel: "Christmas campaign",
+    stats: { contactsTotal: 2385, emailSent: 0, emailFailed: 1200, smsSent: 1932, smsAttempted: 2181, smsFailed: 249 },
+    quota: { included: 10000, used: 1971, remaining: 8029 },
+    manageUrl: "https://replyr.pro/connected?accountId=x"
+  });
+  assert.match(text, /0 emails sent/);
+  assert.match(text, /1200 emails failed to send/);
+  assert.match(html, /1200<\/strong> emails failed to send/);
+  assert.match(text, /just went out/);
+});
+
+test("buildCampaignReportEmail: all sends failed does not claim it went out", () => {
+  const { subject, text, html } = buildCampaignReportEmail({
+    businessName: "Castle Nail Bar",
+    campaignLabel: 'Promo "Holiday Gift Card Deals"',
+    stats: { contactsTotal: 2385, emailSent: 0, emailFailed: 1200, smsSent: 0, smsAttempted: 2155, smsFailed: 2155 },
+    quota: { included: 10000, used: 1971, remaining: 8029 },
+    manageUrl: "https://replyr.pro/connected?accountId=x"
+  });
+  assert.match(subject, /0 messages out/);
+  assert.match(text, /did not go out/);
+  assert.doesNotMatch(text, /just went out/);
+  assert.match(html, /did not go out/);
+});
+
+test("buildCampaignReportEmail: no email-failure line when none failed", () => {
+  const { text } = buildCampaignReportEmail({
+    businessName: "X",
+    campaignLabel: "Promo",
+    stats: { contactsTotal: 40, emailSent: 40, emailFailed: 0, smsSent: 0, smsAttempted: 0, smsFailed: 0 },
+    quota: null,
+    manageUrl: "https://replyr.pro/connected?accountId=x"
+  });
+  assert.doesNotMatch(text, /failed to send/);
+});

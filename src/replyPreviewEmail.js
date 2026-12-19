@@ -5,7 +5,7 @@
 
 import { createCancelToken } from "./replyDelay.js";
 
-const FROM_EMAIL = process.env.ALERT_FROM_EMAIL?.trim() || "Replyr <onboarding@resend.dev>";
+const FROM_EMAIL = process.env.ALERT_FROM_EMAIL?.trim() || "Replyr <hello@replyr.pro>";
 function baseUrl() {
   return ((process.env.BASE_URL || "").trim() || "http://localhost:3000").replace(/\/$/, "");
 }

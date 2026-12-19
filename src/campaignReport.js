@@ -15,7 +15,7 @@ import { getBusiness } from "./businesses.js";
 import { getCurrentMonthKey, getIncludedSmsForTier, normalizeProTier, OVERAGE_CENTS_PER_CREDIT } from "./proPlan.js";
 
 const RESEND_API_KEY = process.env.RESEND_API_KEY?.trim();
-const FROM_EMAIL = process.env.ALERT_FROM_EMAIL?.trim() || "Replyr <onboarding@resend.dev>";
+const FROM_EMAIL = process.env.ALERT_FROM_EMAIL?.trim() || "Replyr <hello@replyr.pro>";
 const BASE_URL = ((process.env.BASE_URL || "").trim() || "http://localhost:3000").replace(/\/$/, "");
 
 function escapeHtml(s) {
@@ -46,22 +46,32 @@ export function formatFailureBreakdown(b) {
 /**
  * Build the campaign report email. Pure/testable.
  * @param {object} opts - { businessName, campaignLabel, stats, quota, manageUrl, failureBreakdown }
- *   stats: { contactsTotal, emailSent, smsSent, smsAttempted, smsFailed,
- *            smsCreditsUsed?, overageCredits? }
+ *   stats: { contactsTotal, emailSent, emailFailed?, smsSent, smsAttempted,
+ *            smsFailed, smsCreditsUsed?, overageCredits? }
  *   quota: { included, used, remaining } in SMS credits | null (null when SMS not used/available)
  *   failureBreakdown: buckets from bucketSendFailures() | null (null → plain aggregate line)
  */
 export function buildCampaignReportEmail({ businessName = "your business", campaignLabel = "Your campaign", stats, quota, manageUrl, failureBreakdown = null }) {
   const s = stats || {};
-  const subject = `${campaignLabel} sent — ${(s.emailSent || 0) + (s.smsSent || 0)} message${(s.emailSent || 0) + (s.smsSent || 0) === 1 ? "" : "s"} out`;
+  const messagesOut = (s.emailSent || 0) + (s.smsSent || 0);
+  const subject = `${campaignLabel} sent — ${messagesOut} message${messagesOut === 1 ? "" : "s"} out`;
+  // When nothing went out but sends were attempted and failed, don't claim
+  // the campaign "just went out" (Castle's 0-email campaigns hid exactly
+  // this behind a success-sounding report).
+  const nothingOut = messagesOut === 0 && ((s.emailFailed || 0) + (s.smsFailed || 0)) > 0;
   const breakdownText = formatFailureBreakdown(failureBreakdown);
 
   const lines = [
-    `${campaignLabel} just went out for ${businessName}.`,
+    nothingOut
+      ? `${campaignLabel} did not go out for ${businessName} — every attempted send failed.`
+      : `${campaignLabel} just went out for ${businessName}.`,
     ``,
-    `• ${s.emailSent || 0} email${s.emailSent === 1 ? "" : "s"} sent`,
-    `• ${s.smsSent || 0} SMS sent`
+    `• ${s.emailSent || 0} email${s.emailSent === 1 ? "" : "s"} sent`
   ];
+  if (s.emailFailed > 0) {
+    lines.push(`• ${s.emailFailed} email${s.emailFailed === 1 ? "" : "s"} failed to send`);
+  }
+  lines.push(`• ${s.smsSent || 0} SMS sent`);
   if (s.smsFailed > 0) {
     lines.push(
       breakdownText
@@ -103,6 +113,10 @@ export function buildCampaignReportEmail({ businessName = "your business", campa
         quota.remaining <= 0 ? `<br><span style="color:#f5a55c;">Included credits used up — further texts this month are billed at 3¢ per credit.</span>` : ""
       }</p>`
     : "";
+  const emailFailedHtml =
+    s.emailFailed > 0
+      ? `<li><strong>${s.emailFailed}</strong> email${s.emailFailed === 1 ? "" : "s"} failed to send</li>`
+      : "";
   const smsFailedHtml =
     s.smsFailed > 0
       ? `<li><strong>${s.smsFailed}</strong> SMS not sent${breakdownText ? `: ${escapeHtml(breakdownText)}` : " (no quota left or send error)"}</li>`
@@ -110,9 +124,10 @@ export function buildCampaignReportEmail({ businessName = "your business", campa
   const html = `
 <div style="max-width:520px;margin:0 auto;font-family:-apple-system,system-ui,sans-serif;background:#0f0f11;color:#f0ede8;padding:28px 24px;border-radius:16px;">
   <div style="font-size:15px;font-weight:700;margin-bottom:18px;">💬 Replyr</div>
-  <p style="margin:0 0 14px;font-size:15px;"><strong>${escapeHtml(campaignLabel)}</strong> just went out for <strong>${escapeHtml(businessName)}</strong>.</p>
+  <p style="margin:0 0 14px;font-size:15px;"><strong>${escapeHtml(campaignLabel)}</strong> ${nothingOut ? "did not go out" : "just went out"} for <strong>${escapeHtml(businessName)}</strong>.${nothingOut ? " Every attempted send failed." : ""}</p>
   <ul style="margin:0;padding-left:18px;color:#b8b6bf;line-height:1.8;font-size:14px;">
     <li><strong>${s.emailSent || 0}</strong> email${s.emailSent === 1 ? "" : "s"} sent</li>
+    ${emailFailedHtml}
     <li><strong>${s.smsSent || 0}</strong> SMS sent</li>
     ${smsFailedHtml}
     <li>${s.contactsTotal || 0} contacts in your list</li>
