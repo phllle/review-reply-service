@@ -1024,6 +1024,56 @@ export async function markProOneOffCampaignSent(id) {
   await getPool().query("UPDATE pro_one_off_campaigns SET status = 'sent' WHERE id = $1", [id]);
 }
 
+function mapProOneOffCampaignRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    sendDate: row.send_date,
+    subject: row.subject,
+    sendEmail: row.send_email !== false,
+    sendSms: row.send_sms !== false,
+    status: row.status,
+    createdAt: row.created_at
+  };
+}
+
+/**
+ * Scheduled one-off campaigns for an account, soonest first. `runQuery` is
+ * injectable for tests (no Postgres in the test env); production uses the pool.
+ */
+export async function listScheduledProOneOffCampaigns(accountId, runQuery = null) {
+  const query = runQuery || ((text, params) => getPool().query(text, params));
+  const res = await query(
+    `SELECT id, account_id, send_date::text AS send_date, subject, send_email, send_sms, status, created_at
+     FROM pro_one_off_campaigns
+     WHERE account_id = $1 AND status = 'scheduled'
+     ORDER BY send_date ASC, id ASC`,
+    [accountId]
+  );
+  return res.rows.map(mapProOneOffCampaignRow);
+}
+
+/**
+ * Cancel a scheduled one-off campaign. Atomic: the UPDATE only lands while
+ * the row is still 'scheduled' and belongs to the account, so a campaign the
+ * hourly scheduler has already sent (or another account's campaign) is
+ * untouched. Returns the cancelled row, or null if nothing was cancellable.
+ * Note the mid-send race: if the scheduler already picked the row up and is
+ * sending, cancel can still flip status before markProOneOffCampaignSent
+ * overwrites it to 'sent' — messages already going out cannot be recalled.
+ */
+export async function cancelProOneOffCampaign(id, accountId, runQuery = null) {
+  const query = runQuery || ((text, params) => getPool().query(text, params));
+  const res = await query(
+    `UPDATE pro_one_off_campaigns SET status = 'cancelled'
+     WHERE id = $1 AND account_id = $2 AND status = 'scheduled'
+     RETURNING id, account_id, send_date::text AS send_date, subject, send_email, send_sms, status, created_at`,
+    [id, accountId]
+  );
+  return mapProOneOffCampaignRow(res.rows[0] || null);
+}
+
 // --- Pro contacts for sending (have email and/or phone, not unsubscribed) ---
 export async function getProContactsForSending(accountId) {
   const res = await getPool().query(

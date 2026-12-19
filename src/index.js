@@ -3268,6 +3268,42 @@ app.post("/pro/one-off", aiCampaignLimiter, async (req, res, next) => {
   }
 });
 
+app.get("/pro/one-off/list", async (req, res, next) => {
+  try {
+    const accountId = (req.query.accountId || "").trim();
+    if (!accountId) return res.status(400).json({ error: "accountId required" });
+    if (!guardBusinessAccess(req, res, accountId)) return;
+    const business = await getBusiness(accountId);
+    if (!business?.isPro) return res.status(403).json({ error: "Replyr Pro required" });
+    if (!db.useDb()) return res.status(503).json({ error: "Database required for campaigns" });
+    const campaigns = await db.listScheduledProOneOffCampaigns(accountId);
+    res.json({ campaigns });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/pro/one-off/:id/cancel", async (req, res, next) => {
+  try {
+    const { accountId } = req.body || {};
+    const id = Number(req.params.id);
+    if (!accountId || !Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: "accountId and a valid campaign id required" });
+    }
+    if (!guardBusinessAccess(req, res, accountId)) return;
+    const business = await getBusiness(accountId);
+    if (!business?.isPro) return res.status(403).json({ error: "Replyr Pro required" });
+    if (!db.useDb()) return res.status(503).json({ error: "Database required for campaigns" });
+    const campaign = await db.cancelProOneOffCampaign(id, accountId);
+    if (!campaign) {
+      return res.status(409).json({ error: "Campaign is no longer scheduled (already sent or cancelled)." });
+    }
+    res.json({ ok: true, campaign });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.post("/pro/generate-message", aiCampaignLimiter, async (req, res, next) => {
   try {
     const { accountId, type, eventName, offerText, prompt } = req.body || {};

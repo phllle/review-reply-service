@@ -157,6 +157,8 @@ export function renderProPage({ accountId, birthday, escapeHtml }) {
   .channel-toggles .toggle-row { margin: 0; }
   .event-detail-title { font-family: 'Fraunces', serif; font-size: 18px; color: var(--text); margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
   .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px; }
+  .scheduled-oneoffs .events-list { margin-top: 10px; }
+  .btn-cancel-oneoff:hover { color: #f87171; border-color: rgba(248,113,113,0.45); }
   .pro-msg { margin-top: 8px; font-size: 13px; color: var(--muted); }
   .pro-msg.ok { color: #6ee7a3; }
   .pro-msg.err { color: #f87171; }
@@ -372,6 +374,10 @@ export function renderProPage({ accountId, birthday, escapeHtml }) {
     <p id="oneoff-quote" class="field-hint" style="margin-top:0.35rem" aria-live="polite"></p>
     <button type="button" class="btn btn-primary" id="oneoff-schedule">Schedule campaign</button>
     <span id="oneoff-msg" class="pro-msg" aria-live="polite"></span>
+    <div class="scheduled-oneoffs">
+      <div class="field-label" style="margin-top:28px">Scheduled campaigns</div>
+      <div id="oneoff-scheduled-list"><p class="field-hint">Loading…</p></div>
+    </div>
   </div>
 </div>
 <script src="/pro.js"></script>
@@ -785,6 +791,89 @@ export function proScript() {
       });
     };
   }
+  function loadScheduledOneOffs() {
+    var listEl = document.getElementById("oneoff-scheduled-list");
+    if (!listEl) return;
+    fetch("/pro/one-off/list?accountId=" + encodeURIComponent(accountId), { credentials: "same-origin" })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        var campaigns = (data && data.campaigns) || [];
+        listEl.innerHTML = "";
+        if (!campaigns.length) {
+          var empty = document.createElement("p");
+          empty.className = "field-hint";
+          empty.textContent = "No scheduled campaigns.";
+          listEl.appendChild(empty);
+          return;
+        }
+        var list = document.createElement("div");
+        list.className = "events-list";
+        campaigns.forEach(function(c) {
+          var row = document.createElement("div");
+          row.className = "event-row";
+          var info = document.createElement("div");
+          info.className = "event-info";
+          var name = document.createElement("div");
+          name.className = "event-name";
+          name.textContent = c.subject || "(no subject)";
+          var meta = document.createElement("div");
+          meta.className = "event-date";
+          var channels = [];
+          if (c.sendEmail) channels.push("Email");
+          if (c.sendSms) channels.push("SMS");
+          meta.textContent = "Sends " + c.sendDate + (channels.length ? " · " + channels.join(" + ") : "");
+          info.appendChild(name);
+          info.appendChild(meta);
+          var actions = document.createElement("div");
+          actions.className = "event-actions";
+          var cancelBtn = document.createElement("button");
+          cancelBtn.type = "button";
+          cancelBtn.className = "btn btn-skip btn-cancel-oneoff";
+          cancelBtn.textContent = "Cancel";
+          cancelBtn.onclick = function() {
+            if (!window.confirm("Cancel this campaign? It will not be sent.")) return;
+            cancelBtn.disabled = true;
+            fetch("/pro/one-off/" + encodeURIComponent(c.id) + "/cancel", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ accountId: accountId })
+            }).then(function(r) {
+              return r.json().then(function(data) { return { ok: r.ok, data: data }; });
+            }).then(function(result) {
+              var m = document.getElementById("oneoff-msg");
+              if (result.ok) {
+                m.textContent = "Campaign cancelled.";
+                m.className = "pro-msg ok";
+              } else {
+                m.textContent = (result.data && result.data.error) || "Cancel failed.";
+                m.className = "pro-msg err";
+              }
+              loadScheduledOneOffs();
+            }).catch(function() {
+              var m = document.getElementById("oneoff-msg");
+              m.textContent = "Cancel failed.";
+              m.className = "pro-msg err";
+              cancelBtn.disabled = false;
+            });
+          };
+          actions.appendChild(cancelBtn);
+          row.appendChild(info);
+          row.appendChild(actions);
+          list.appendChild(row);
+        });
+        listEl.appendChild(list);
+      })
+      .catch(function() {
+        listEl.innerHTML = "";
+        var err = document.createElement("p");
+        err.className = "field-hint";
+        err.textContent = "Could not load scheduled campaigns.";
+        listEl.appendChild(err);
+      });
+  }
+  loadScheduledOneOffs();
+
   var oneoffSchedule = document.getElementById("oneoff-schedule");
   if (oneoffSchedule) {
     oneoffSchedule.onclick = function() {
@@ -808,6 +897,7 @@ export function proScript() {
         document.getElementById("oneoff-date").value = "";
         document.getElementById("oneoff-subject").value = "";
         document.getElementById("oneoff-body").value = "";
+        loadScheduledOneOffs();
       }).catch(function() {
         var m = document.getElementById("oneoff-msg"); m.textContent = "Failed."; m.className = "pro-msg err";
       }).finally(function() { oneoffSchedule.disabled = false; });
