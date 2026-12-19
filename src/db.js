@@ -1115,17 +1115,6 @@ export async function incrementProSmsUsage(accountId, monthKey, amount = 1) {
 }
 
 /**
- * Cap value sent to Postgres for the usage reservation. sms_count is
- * INTEGER, so an uncapped (billable) send needs a sentinel inside int4
- * range: Number.MAX_SAFE_INTEGER here made Postgres reject every billable
- * reservation ("value out of range") — Castle's Dec 19, 2026 campaign
- * sent 0 of 2,155 SMS.
- */
-export function smsUsageCapParam(maxCredits) {
-  return maxCredits === Infinity ? 2000000000 : Math.max(0, Number(maxCredits) || 0);
-}
-
-/**
  * Atomically reserve `amount` SMS credits (segments) only if the resulting
  * count stays within maxCredits. Pass maxCredits = Infinity for billable
  * accounts (overage accrues instead of hard-stopping). The initial INSERT
@@ -1133,17 +1122,27 @@ export function smsUsageCapParam(maxCredits) {
  * rather than overshooting.
  * @returns {number|null} new count after increment, or null if it would exceed the cap
  */
+export function smsUsageCapParam(maxCredits) {
+  // sms_count is INTEGER. The uncapped sentinel must stay inside int4:
+  // Number.MAX_SAFE_INTEGER made Postgres deduce $3 as bigint and reject
+  // every billable reservation (42P08 inconsistent types) — Castle's
+  // Dec 19 campaigns sent 0 SMS. No bigint casts anywhere in the query:
+  // casting $4 to bigint while it also feeds the integer sms_count
+  // column is the same 42P08 error (PR #129's first fix attempt).
+  return maxCredits === Infinity ? 2000000000 : Math.max(0, Number(maxCredits) || 0);
+}
+
 export async function incrementProSmsUsageIfUnderCap(accountId, monthKey, maxCredits, amount = 1) {
   const amt = Math.max(1, Math.floor(Number(amount) || 1));
   const cap = smsUsageCapParam(maxCredits);
   const res = await getPool().query(
     `INSERT INTO pro_sms_usage (account_id, month_key, sms_count, updated_at)
-     SELECT $1, $2, $4, NOW() WHERE $4::bigint <= $3::bigint
+     SELECT $1, $2, $4, NOW() WHERE $4 <= $3
      ON CONFLICT (account_id, month_key)
      DO UPDATE SET
        sms_count = pro_sms_usage.sms_count + $4,
        updated_at = NOW()
-     WHERE pro_sms_usage.sms_count::bigint + $4::bigint <= $3::bigint
+     WHERE pro_sms_usage.sms_count + $4 <= $3
      RETURNING sms_count`,
     [accountId, monthKey, cap, amt]
   );
