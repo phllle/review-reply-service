@@ -16,7 +16,7 @@ test("buildCampaignReportEmail: reports email + SMS counts and quota", () => {
   assert.match(text, /148 emails sent/);
   assert.match(text, /92 SMS sent/);
   assert.match(text, /3 SMS not sent/);
-  assert.match(text, /300 of 500 used · 200 remaining/);
+  assert.match(text, /SMS credits this month: 300 of 500 included used · 200 remaining/);
   assert.match(html, /Manage your account/);
 });
 
@@ -28,11 +28,11 @@ test("buildCampaignReportEmail: omits quota block when SMS not used", () => {
     quota: null,
     manageUrl: "https://replyr.pro/connected?accountId=x"
   });
-  assert.doesNotMatch(text, /SMS this month/);
+  assert.doesNotMatch(text, /SMS credits this month/);
   assert.match(text, /40 emails sent/);
 });
 
-test("buildCampaignReportEmail: flags exhausted quota", () => {
+test("buildCampaignReportEmail: flags exhausted included credits", () => {
   const { text } = buildCampaignReportEmail({
     businessName: "X",
     campaignLabel: "Promo",
@@ -41,7 +41,7 @@ test("buildCampaignReportEmail: flags exhausted quota", () => {
     manageUrl: "https://replyr.pro/connected?accountId=x"
   });
   assert.match(text, /100 SMS not sent/);
-  assert.match(text, /monthly SMS limit/i);
+  assert.match(text, /Included credits are used up/);
 });
 
 test("buildCampaignReportEmail: singular grammar for one message", () => {
@@ -90,4 +90,21 @@ test("buildCampaignReportEmail: keeps the aggregate line when no breakdown is av
     failureBreakdown: null
   });
   assert.match(text, /3 SMS not sent \(no quota left or send error\)/);
+});
+
+test("buildCampaignReportEmail: reports credits used and overage charge", () => {
+  const { text, html } = buildCampaignReportEmail({
+    businessName: "Castle Nail Bar",
+    campaignLabel: "Christmas campaign",
+    stats: {
+      contactsTotal: 2411, emailSent: 0, smsSent: 1932, smsAttempted: 2181, smsFailed: 249,
+      smsCreditsUsed: 3864, overageCredits: 3403
+    },
+    quota: { included: 500, used: 3903, remaining: 0 },
+    manageUrl: "https://replyr.pro/connected?accountId=x"
+  });
+  assert.match(text, /3864 SMS credits used by this send/);
+  assert.match(text, /3403 overage credits beyond your included 500 — \$102\.09 will be added to your next Replyr Pro invoice/);
+  assert.match(html, /3403<\/strong> overage credits/);
+  assert.match(html, /\$102\.09/);
 });

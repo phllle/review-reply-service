@@ -155,9 +155,9 @@ function replyrAdminHeaders(json) {
   }
 })();
 function proTierSelectInnerHtml(tier) {
-  var o = '<option value="starter"' + (tier === "starter" ? " selected" : "") + '>Starter — 500 SMS/mo</option>' +
-    '<option value="growth"' + (tier === "growth" ? " selected" : "") + '>Growth — 1,500 SMS/mo</option>' +
-    '<option value="scale"' + (tier === "scale" ? " selected" : "") + '>Scale — 10,000 SMS/mo</option>';
+  var o = '<option value="starter"' + (tier === "starter" ? " selected" : "") + '>Starter — 500 credits/mo</option>' +
+    '<option value="growth"' + (tier === "growth" ? " selected" : "") + '>Growth — 1,500 credits/mo</option>' +
+    '<option value="scale"' + (tier === "scale" ? " selected" : "") + '>Scale — 10,000 credits/mo</option>';
   return o;
 }
 function escapeHtml(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
@@ -186,7 +186,7 @@ async function load() {
     if (!Array.isArray(list) || list.length === 0) {
       content.innerHTML = "<p class=\\"empty\\">No businesses yet. Have them connect via the auth link.</p>";
     } else {
-      const tableHtml = "<div class=\\"table-wrap\\"><table><thead><tr><th>Name</th><th>Contact (for 1–3 star replies)</th><th>Trial ends</th><th>Status</th><th>Pro</th><th>Gratis</th><th>Pro tier (SMS/mo)</th><th>Auto-reply</th><th>Interval (min)</th><th>Actions</th></tr></thead><tbody></tbody></table></div>";
+      const tableHtml = "<div class=\\"table-wrap\\"><table><thead><tr><th>Name</th><th>Contact (for 1–3 star replies)</th><th>Trial ends</th><th>Status</th><th>Pro</th><th>Gratis</th><th>Pro plan</th><th>Auto-reply</th><th>Interval (min)</th><th>Actions</th></tr></thead><tbody></tbody></table></div>";
       content.insertAdjacentHTML("beforeend", tableHtml);
       const tableWrap = content.querySelector(".table-wrap");
       if (filterRow) { content.insertBefore(filterRow, tableWrap); filterRow.style.display = "flex"; }
@@ -206,7 +206,7 @@ async function load() {
           "<td><span class=\\"" + s.className + "\\">" + escapeHtml(s.label) + "</span></td>" +
           "<td><input type=\\"checkbox\\" " + (b.isPro ? "checked" : "") + " data-field=\\"isPro\\" title=\\"Pro (campaigns, CSV)\\"></td>" +
           "<td><input type=\\"checkbox\\" " + (b.gratisAccess ? "checked" : "") + " data-field=\\"gratisAccess\\" title=\\"Gratis: complimentary BASE Replyr — auto-reply only, no Pro features\\"></td>" +
-          "<td><select data-field=\\"proTier\\" title=\\"Pro campaign SMS allowance (see /subscribe)\\">" + proTierSelectInnerHtml(tier) + "</select></td>" +
+          "<td><select data-field=\\"proTier\\" title=\\"Replyr Pro tier: included SMS credits/mo, then 3¢/credit overage\\">" + proTierSelectInnerHtml(tier) + "</select></td>" +
           "<td><input type=\\"checkbox\\" " + (b.autoReplyEnabled ? "checked" : "") + " data-field=\\"autoReplyEnabled\\"></td>" +
           "<td><input type=\\"number\\" min=\\"1\\" value=\\""
           + (b.intervalMinutes ?? 30)
@@ -394,9 +394,9 @@ export function renderAdminMetricsHtml(data) {
         <thead><tr><th>Plan</th><th class="num">Active</th><th class="num">MRR</th></tr></thead>
         <tbody>
           ${planRow("Base Replyr", "base")}
-          ${planRow("Pro Starter", "pro_starter")}
-          ${planRow("Pro Growth", "pro_growth")}
-          ${planRow("Pro Scale", "pro_scale")}
+          ${planRow("Replyr Pro", "pro_starter")}
+          ${counts.pro_growth ? planRow("Pro Growth (legacy)", "pro_growth") : ""}
+          ${counts.pro_scale ? planRow("Pro Scale (legacy)", "pro_scale") : ""}
           ${counts.pro_legacy ? planRow("Pro (legacy)", "pro_legacy") : ""}
           <tr><td><strong>Total paid</strong></td><td class="num"><strong>${data.mrr.activeSubscribers}</strong></td><td class="num"><strong>${cents(data.mrr.totalCents)}</strong></td></tr>
         </tbody>
@@ -409,7 +409,7 @@ export function renderAdminMetricsHtml(data) {
       <div class="stat-card"><div class="stat-label">Auto-reply enabled</div><div class="stat-value">${data.activity.autoReplyEnabledCount}</div></div>
       <div class="stat-card"><div class="stat-label">Preview/delayed mode</div><div class="stat-value">${data.activity.delayedModeCount}</div></div>
       <div class="stat-card"><div class="stat-label">Pending replies queued</div><div class="stat-value">${data.activity.pendingRepliesOpen}</div></div>
-      <div class="stat-card"><div class="stat-label">Pro SMS this month</div><div class="stat-value">${data.activity.proSmsThisMonth.toLocaleString()}</div><div class="stat-sub">${escapeHtml(data.activity.monthKey)} · across all Pro tiers</div></div>
+      <div class="stat-card"><div class="stat-label">Pro SMS credits this month</div><div class="stat-value">${data.activity.proSmsThisMonth.toLocaleString()}</div><div class="stat-sub">${escapeHtml(data.activity.monthKey)} · SMS credits, all Pro accounts</div></div>
     </div>
 
     <div class="footer">JSON view: <a href="/admin/metrics.json">/admin/metrics.json</a></div>

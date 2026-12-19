@@ -47,7 +47,12 @@ test("subscriptionHasProPrice: false when no Pro prices configured", () => {
   assert.equal(subscriptionHasProPrice(sub("price_starter"), empty), false);
 });
 
-test("getProTierFromSubscription: highest tier wins (scale > growth > starter)", () => {
+test("getProTierFromSubscription: prices map back to their actual tiers", () => {
+  assert.equal(getProTierFromSubscription(sub("price_scale"), priceIds), "scale");
+  assert.equal(getProTierFromSubscription(sub("price_growth"), priceIds), "growth");
+  assert.equal(getProTierFromSubscription(sub("price_starter"), priceIds), "starter");
+  assert.equal(getProTierFromSubscription(sub("price_legacy"), priceIds), "starter");
+  // Highest matching tier wins when a subscription carries several prices.
   assert.equal(
     getProTierFromSubscription(sub("price_starter", "price_scale", "price_growth"), priceIds),
     "scale"
@@ -56,11 +61,6 @@ test("getProTierFromSubscription: highest tier wins (scale > growth > starter)",
     getProTierFromSubscription(sub("price_starter", "price_growth"), priceIds),
     "growth"
   );
-  assert.equal(getProTierFromSubscription(sub("price_starter"), priceIds), "starter");
-});
-
-test("getProTierFromSubscription: legacy pro price maps to starter tier", () => {
-  assert.equal(getProTierFromSubscription(sub("price_legacy"), priceIds), "starter");
 });
 
 test("getProTierFromSubscription: unknown subscription falls back to starter", () => {
@@ -68,7 +68,7 @@ test("getProTierFromSubscription: unknown subscription falls back to starter", (
   assert.equal(getProTierFromSubscription(null, priceIds), "starter");
 });
 
-test("getProTierFromSubscription: handles items.data with bare price string", () => {
-  const subBare = { items: { data: [{ price: "price_growth" }] } };
-  assert.equal(getProTierFromSubscription(subBare, priceIds), "growth");
+test("subscriptionHasProPrice: legacy Growth/Scale prices still count as Pro", () => {
+  assert.equal(subscriptionHasProPrice(sub("price_growth"), priceIds), true);
+  assert.equal(subscriptionHasProPrice(sub("price_scale"), priceIds), true);
 });

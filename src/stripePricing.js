@@ -34,15 +34,18 @@ export function subscriptionHasProPrice(subscription, priceIds) {
 }
 
 /**
- * Pick the highest matching tier in this subscription. Falls back to "starter"
- * when the legacy pro price is the match (no tier breakdown) or no tier matches.
+ * Pick the highest matching tier in this subscription. Falls back to
+ * "starter" when the legacy pro price is the match (no tier breakdown) or
+ * no tier matches.
+ * @param {object} subscription - Stripe subscription object (`items.data` shape)
+ * @param {ReturnType<getProPriceIds>} priceIds
  * @returns {"starter"|"growth"|"scale"}
  */
 export function getProTierFromSubscription(subscription, priceIds) {
   const ids = (subscription?.items?.data || []).map(priceIdOf).filter(Boolean);
-  if (priceIds.scale && ids.includes(priceIds.scale)) return "scale";
-  if (priceIds.growth && ids.includes(priceIds.growth)) return "growth";
-  if (priceIds.starter && ids.includes(priceIds.starter)) return "starter";
-  if (priceIds.legacyPro && ids.includes(priceIds.legacyPro)) return "starter";
+  if (priceIds?.scale && ids.includes(priceIds.scale)) return "scale";
+  if (priceIds?.growth && ids.includes(priceIds.growth)) return "growth";
+  if (priceIds?.starter && ids.includes(priceIds.starter)) return "starter";
+  if (priceIds?.legacyPro && ids.includes(priceIds.legacyPro)) return "starter";
   return "starter";
 }

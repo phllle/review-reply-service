@@ -5,7 +5,8 @@
 
 import * as db from "./db.js";
 import { getBusiness } from "./businesses.js";
-import { getCurrentMonthKey, getIncludedSmsForTier, normalizeProTier } from "./proPlan.js";
+import { getCurrentMonthKey, getIncludedSmsForTier, normalizeProTier, overageCreditsForSend } from "./proPlan.js";
+import { countSmsSegments, normalizeForSms } from "./smsSegments.js";
 import { recordCampaignSmsSend, categorizeSmsFailure, FAILURE_CATEGORIES } from "./campaignSendLog.js";
 
 function getTwilioEnv() {
@@ -83,10 +84,20 @@ export async function sendCampaignSms(toPhone, body, options = {}) {
 }
 
 /**
- * Pro campaign SMS: checks feature flag, reserves one segment under monthly cap (atomic), sends, rolls back count on Twilio failure.
- * When logContext ({ campaignKind, campaignId?, contactId? }) is given, every
- * attempt — sent, rejected by Twilio, or skipped locally — is recorded in the
- * campaign send log (best-effort; logging never affects the send outcome).
+ * Pro campaign SMS: checks feature flag, reserves the message's SMS credits
+ * (segments) atomically, sends, rolls the reservation back on Twilio failure.
+ *
+ * Metering: each Pro tier includes monthly SMS credits (Starter 500 /
+ * Growth 1,500 / Scale 10,000). Sends beyond that accrue
+ * overage credits (billed 3¢/credit, see smsOverageBilling.js) — but only
+ * for billable businesses (Stripe customer on file). A non-billable
+ * business hard-stops at its included credits so unbilled sends can't happen.
+ *
+ * When logContext ({ campaignKind, campaignId?, contactId?, stats? }) is
+ * given, every attempt — sent, rejected by Twilio, or skipped locally — is
+ * recorded in the campaign send log (best-effort; logging never affects the
+ * send outcome). If logContext.stats is an object, smsCreditsUsed and
+ * overageCredits are accumulated onto it for the campaign report.
  * @returns {Promise<boolean>} true if sent
  */
 export async function sendProCampaignSms(accountId, toPhone, body, logger = console, logContext = null) {
@@ -123,25 +134,44 @@ export async function sendProCampaignSms(accountId, toPhone, body, logger = cons
     return false;
   }
   const monthKey = getCurrentMonthKey();
-  const cap = getIncludedSmsForTier(normalizeProTier(business.proTier));
-  if (cap <= 0) {
-    await recordSkip(FAILURE_CATEGORIES.QUOTA, "Plan includes no campaign SMS");
-    return false;
-  }
+  // Normalize typographic characters so copy stays GSM-7 where possible,
+  // then meter by actual segment count (1 credit = 1 segment).
+  const smsBody = normalizeForSms(body);
+  const credits = Math.max(1, countSmsSegments(smsBody).segments);
+  const billable = !!business.stripeCustomerId;
+  const includedCredits = getIncludedSmsForTier(normalizeProTier(business.proTier));
+  const cap = billable ? Infinity : includedCredits;
 
-  const newCount = await db.incrementProSmsUsageIfUnderCap(accountId, monthKey, cap);
+  const newCount = await db.incrementProSmsUsageIfUnderCap(accountId, monthKey, cap, credits);
   if (newCount == null) {
-    logger?.warn?.({ accountId, cap }, "Campaign SMS skipped: monthly SMS limit reached");
-    await recordSkip(FAILURE_CATEGORIES.QUOTA, "Monthly SMS limit reached");
+    logger?.warn?.({ accountId, cap }, "Campaign SMS skipped: included SMS credits exhausted (not billable for overage)");
+    await recordSkip(FAILURE_CATEGORIES.QUOTA, "Included SMS credits exhausted");
     return false;
   }
+  // Overage portion of this send: credits landing beyond the tier's
+  // included allowance. Derived from the atomic counter so concurrent
+  // sends partition exactly.
+  const overageCredits = overageCreditsForSend(newCount, credits, includedCredits);
 
   try {
-    const message = await sendCampaignSms(toPhone, body, { bypassCampaignSmsEnabled: true });
+    const message = await sendCampaignSms(toPhone, smsBody, { bypassCampaignSmsEnabled: true });
+    if (overageCredits > 0) {
+      try {
+        await db.accrueProSmsOverage(accountId, monthKey, overageCredits);
+      } catch (accrueErr) {
+        // The SMS went out; a ledger write failure must not turn it into a
+        // "failed" send. Usage count still shows the overage for reconcile.
+        logger?.error?.({ err: accrueErr, accountId, overageCredits }, "SMS overage accrual failed after send");
+      }
+    }
+    if (logContext?.stats) {
+      logContext.stats.smsCreditsUsed = (logContext.stats.smsCreditsUsed || 0) + credits;
+      logContext.stats.overageCredits = (logContext.stats.overageCredits || 0) + overageCredits;
+    }
     await record({ status: "sent", twilioSid: message?.sid || null });
     return true;
   } catch (err) {
-    await db.decrementProSmsUsage(accountId, monthKey, 1);
+    await db.decrementProSmsUsage(accountId, monthKey, credits);
     const { category, errorCode, errorMessage } = categorizeSmsFailure(err, toPhone);
     await record({ status: "failed", failureCategory: category, errorCode, errorMessage });
     throw err;
