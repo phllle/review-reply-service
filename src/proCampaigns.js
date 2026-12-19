@@ -320,16 +320,23 @@ export async function sendEventCampaignForAccount(accountId, eventKey, eventYear
   const campaignId = `${eventKey}:${eventYear}`;
   const runStartedAt = new Date();
   let sent = 0;
-  const stats = { contactsTotal: contacts.length, emailSent: 0, smsSent: 0, smsAttempted: 0, smsFailed: 0, smsCreditsUsed: 0, overageCredits: 0 };
+  const stats = { contactsTotal: contacts.length, emailSent: 0, emailFailed: 0, smsSent: 0, smsAttempted: 0, smsFailed: 0, smsCreditsUsed: 0, overageCredits: 0 };
   const sendEmail = campaign.sendEmail !== false;
   const sendSms = campaign.sendSms !== false && isCampaignSmsFeatureEnabled();
   for (const c of contacts) {
     try {
       const personalized = personalizeCampaignMessage(campaign.messageText, campaign.offerText, c.firstName);
       if (sendEmail && c.email) {
-        await sendCampaignEmail({ to: c.email, subject, bodyContent: personalized, businessName, accountId, replyTo });
-        sent++;
-        stats.emailSent++;
+        try {
+          await sendCampaignEmail({ to: c.email, subject, bodyContent: personalized, businessName, accountId, replyTo });
+          sent++;
+          stats.emailSent++;
+        } catch (emailErr) {
+          // Counted for the campaign report; an email failure must not
+          // skip this contact's SMS (previously it did, via the outer catch).
+          stats.emailFailed++;
+          logger?.error?.({ err: emailErr, accountId, email: c.email }, "Campaign email failed");
+        }
       }
       if (sendSms && c.phone && isSmsConfigured()) {
         stats.smsAttempted++;
@@ -451,14 +458,21 @@ export async function sendOneOffCampaign(id, accountId, subject, body, logger = 
   const campaignId = id != null ? String(id) : null;
   const runStartedAt = new Date();
   let sent = 0;
-  const stats = { contactsTotal: contacts.length, emailSent: 0, smsSent: 0, smsAttempted: 0, smsFailed: 0, smsCreditsUsed: 0, overageCredits: 0 };
+  const stats = { contactsTotal: contacts.length, emailSent: 0, emailFailed: 0, smsSent: 0, smsAttempted: 0, smsFailed: 0, smsCreditsUsed: 0, overageCredits: 0 };
   for (const c of contacts) {
     try {
       const personalized = personalizeCampaignMessage(body, "", c.firstName);
       if (sendEmail && c.email) {
-        await sendCampaignEmail({ to: c.email, subject, bodyContent: personalized, businessName, accountId, replyTo });
-        sent++;
-        stats.emailSent++;
+        try {
+          await sendCampaignEmail({ to: c.email, subject, bodyContent: personalized, businessName, accountId, replyTo });
+          sent++;
+          stats.emailSent++;
+        } catch (emailErr) {
+          // Counted for the campaign report; an email failure must not
+          // skip this contact's SMS (previously it did, via the outer catch).
+          stats.emailFailed++;
+          logger?.error?.({ err: emailErr, accountId, email: c.email }, "Campaign email failed");
+        }
       }
       if (sendSms && c.phone && isSmsConfigured()) {
         stats.smsAttempted++;

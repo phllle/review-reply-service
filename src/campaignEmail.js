@@ -6,7 +6,7 @@
 import crypto from "crypto";
 
 const RESEND_API_KEY = process.env.RESEND_API_KEY?.trim();
-const FROM_EMAIL = process.env.ALERT_FROM_EMAIL?.trim() || "Replyr <onboarding@resend.dev>";
+const FROM_EMAIL = process.env.ALERT_FROM_EMAIL?.trim() || "Replyr <hello@replyr.pro>";
 const BASE_URL = (process.env.BASE_URL || "").trim() || "http://localhost:3000";
 const UNSUBSCRIBE_SECRET = process.env.UNSUBSCRIBE_SECRET?.trim() || process.env.RESEND_API_KEY || "replyr-unsubscribe";
 const FOOTER_ADDRESS = process.env.CAMPAIGN_FOOTER_ADDRESS?.trim() || process.env.REPLYR_ADDRESS?.trim() || "";
@@ -78,7 +78,7 @@ export async function sendCampaignEmail({ to, subject, bodyContent, businessName
   const token = createUnsubscribeToken(accountId, email);
   const { text, html } = buildCampaignBody(bodyContent, businessName || "this business", token);
   const fromDisplay = businessName ? `${businessName} via Replyr` : "Replyr";
-  const fromEmail = (FROM_EMAIL.match(/<([^>]+)>/)?.[1]) || "onboarding@resend.dev";
+  const fromEmail = (FROM_EMAIL.match(/<([^>]+)>/)?.[1]) || "hello@replyr.pro";
   const from = `${fromDisplay} <${fromEmail}>`;
   const { Resend } = await import("resend");
   const resend = new Resend(RESEND_API_KEY);

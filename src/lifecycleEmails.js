@@ -273,7 +273,7 @@ async function sendViaResend({ to, subject, text, html, logger, env = process.en
     if (!recipient) return { sent: false, reason: "no-recipient" };
     const apiKey = (env.RESEND_API_KEY ?? "").trim();
     if (!apiKey && !send) return { sent: false, reason: "no-resend-key" };
-    const from = (env.ALERT_FROM_EMAIL ?? "").trim() || "Replyr <onboarding@resend.dev>";
+    const from = (env.ALERT_FROM_EMAIL ?? "").trim() || "Replyr <hello@replyr.pro>";
     const message = { from, to: [recipient], subject, text, html };
     if (send) {
       await send(message);

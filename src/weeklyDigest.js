@@ -16,7 +16,7 @@ import { listReviews } from "./google.js";
 import { extractReviewThemesWithClaude } from "./ai.js";
 
 const RESEND_API_KEY = process.env.RESEND_API_KEY?.trim();
-const FROM_EMAIL = process.env.ALERT_FROM_EMAIL?.trim() || "Replyr <onboarding@resend.dev>";
+const FROM_EMAIL = process.env.ALERT_FROM_EMAIL?.trim() || "Replyr <hello@replyr.pro>";
 const BASE_URL = ((process.env.BASE_URL || "").trim() || "http://localhost:3000").replace(/\/$/, "");
 const DIGEST_SECRET =
   process.env.REPLYR_SESSION_SECRET?.trim() || process.env.UNSUBSCRIBE_SECRET?.trim() || "replyr-digest";

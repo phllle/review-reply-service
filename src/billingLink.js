@@ -282,7 +282,7 @@ export async function sendBillingOperatorEmail({ subject, text, logger = console
     if (!to) return { sent: false, reason: "no-recipient" };
     const apiKey = (env.RESEND_API_KEY ?? "").trim();
     if (!apiKey && !send) return { sent: false, reason: "no-resend-key" };
-    const from = (env.ALERT_FROM_EMAIL ?? "").trim() || "Replyr <onboarding@resend.dev>";
+    const from = (env.ALERT_FROM_EMAIL ?? "").trim() || "Replyr <hello@replyr.pro>";
     const message = { from, to: [to], subject, text };
     if (send) {
       await send(message);
