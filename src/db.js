@@ -1123,29 +1123,29 @@ export async function incrementProSmsUsage(accountId, monthKey, amount = 1) {
  * @returns {number|null} new count after increment, or null if it would exceed the cap
  */
 export function smsUsageCapParam(maxCredits) {
-  // sms_count is INTEGER. The uncapped sentinel must stay inside int4:
-  // Number.MAX_SAFE_INTEGER made Postgres deduce $3 as bigint and reject
-  // every billable reservation (42P08 inconsistent types) — Castle's
-  // Dec 19 campaigns sent 0 SMS. No bigint casts anywhere in the query:
-  // casting $4 to bigint while it also feeds the integer sms_count
-  // column is the same 42P08 error (PR #129's first fix attempt).
+  // sms_count is INTEGER; the uncapped sentinel must stay inside int4.
   return maxCredits === Infinity ? 2000000000 : Math.max(0, Number(maxCredits) || 0);
 }
+
+// Every parameter occurrence carries an explicit cast. Without them
+// Postgres deduces $4 as text from the bare "$4 <= $3" comparison and
+// as integer from the sms_count column, then rejects the query with
+// 42P08 "inconsistent types deduced for parameter $4" — Castle's
+// Dec 19 campaigns and review requests all sent 0 SMS. Partial casts
+// (PR #129's bigint comparisons) fail the same way.
+export const SMS_USAGE_RESERVE_SQL = `INSERT INTO pro_sms_usage (account_id, month_key, sms_count, updated_at)
+     SELECT $1::text, $2::text, $4::integer, NOW() WHERE $4::integer <= $3::integer
+     ON CONFLICT (account_id, month_key)
+     DO UPDATE SET
+       sms_count = pro_sms_usage.sms_count + $4::integer,
+       updated_at = NOW()
+     WHERE pro_sms_usage.sms_count + $4::integer <= $3::integer
+     RETURNING sms_count`;
 
 export async function incrementProSmsUsageIfUnderCap(accountId, monthKey, maxCredits, amount = 1) {
   const amt = Math.max(1, Math.floor(Number(amount) || 1));
   const cap = smsUsageCapParam(maxCredits);
-  const res = await getPool().query(
-    `INSERT INTO pro_sms_usage (account_id, month_key, sms_count, updated_at)
-     SELECT $1, $2, $4, NOW() WHERE $4 <= $3
-     ON CONFLICT (account_id, month_key)
-     DO UPDATE SET
-       sms_count = pro_sms_usage.sms_count + $4,
-       updated_at = NOW()
-     WHERE pro_sms_usage.sms_count + $4 <= $3
-     RETURNING sms_count`,
-    [accountId, monthKey, cap, amt]
-  );
+  const res = await getPool().query(SMS_USAGE_RESERVE_SQL, [accountId, monthKey, cap, amt]);
   if (!res.rows.length) return null;
   return Number(res.rows[0].sms_count);
 }
