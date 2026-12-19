@@ -38,7 +38,9 @@
 
   function smsLine() {
     if (!state.sms) return "";
-    return "SMS this month: " + state.sms.used + "/" + state.sms.included + " · " + state.sms.remaining + " left";
+    var line = "SMS credits this month: " + state.sms.used + "/" + state.sms.included + " included · " + state.sms.remaining + " left";
+    if (state.sms.overageCreditsUnbilled > 0) line += " · " + state.sms.overageCreditsUnbilled + " overage credits (3¢ each) on next invoice";
+    return line;
   }
 
   function render() {

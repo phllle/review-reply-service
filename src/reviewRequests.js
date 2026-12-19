@@ -9,7 +9,8 @@
 import * as db from "./db.js";
 import { getBusiness } from "./businesses.js";
 import { canAccessAccount, readSessionAccountId } from "./sessionAuth.js";
-import { getCurrentMonthKey, getIncludedSmsForTier, normalizeProTier } from "./proPlan.js";
+import { getCurrentMonthKey, getIncludedSmsForTier, normalizeProTier, OVERAGE_CENTS_PER_CREDIT } from "./proPlan.js";
+import { billSmsOverage } from "./smsOverageBilling.js";
 import { sendProCampaignSms, normalizePhone } from "./campaignSms.js";
 import { sendCampaignEmail } from "./campaignEmail.js";
 
@@ -126,7 +127,19 @@ async function requireProAccount(req, res) {
 async function smsUsage(business) {
   const included = getIncludedSmsForTier(normalizeProTier(business.proTier));
   const used = await db.getProSmsUsage(business.accountId, getCurrentMonthKey());
-  return { used, included, remaining: Math.max(0, included - used) };
+  const overage = await db.getProSmsOverage(business.accountId, getCurrentMonthKey());
+  return {
+    // Credits (1 credit = 1 SMS segment); used/included/remaining kept as aliases.
+    usedCredits: used,
+    includedCredits: included,
+    remainingCredits: Math.max(0, included - used),
+    overageCreditsUnbilled: overage.unbilledCredits,
+    overageCentsPerCredit: OVERAGE_CENTS_PER_CREDIT,
+    billable: !!business.stripeCustomerId,
+    used,
+    included,
+    remaining: Math.max(0, included - used)
+  };
 }
 
 export function registerReviewRequests(app) {
@@ -329,6 +342,7 @@ export function registerReviewRequests(app) {
           failed += 1;
         }
       }
+      await billSmsOverage({ accountId, business, logger: req.log || console });
       res.json({ ok: true, sent, failed, sms: await smsUsage(business) });
     } catch (err) {
       next(err);

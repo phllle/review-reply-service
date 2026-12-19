@@ -413,6 +413,20 @@ async function initSchema() {
       PRIMARY KEY (account_id, month_key)
     );
   `);
+  // SMS overage credits (segments beyond the tier's included credits) accrued
+  // per account/month. unbilled_credits waits for a Stripe invoice item;
+  // billed_credits is the cumulative total already invoiced that month and
+  // anchors the Stripe idempotency key so a retry cannot double-bill.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS pro_sms_overage (
+      account_id TEXT NOT NULL,
+      month_key TEXT NOT NULL,
+      unbilled_credits INTEGER NOT NULL DEFAULT 0,
+      billed_credits INTEGER NOT NULL DEFAULT 0,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (account_id, month_key)
+    );
+  `);
   // Per-recipient campaign SMS send log: one row per attempted send so a
   // campaign's failures can be broken down by Twilio error code / category
   // (and, later, retried). campaign_id is the one-off campaign id, or
@@ -1051,27 +1065,32 @@ export async function incrementProSmsUsage(accountId, monthKey, amount = 1) {
 }
 
 /**
- * Atomically add one SMS segment only if current count is strictly below maxSegments.
- * @returns {number|null} new count after increment, or null if cap already reached
+ * Atomically reserve `amount` SMS credits (segments) only if the resulting
+ * count stays within maxCredits. Pass maxCredits = Infinity for billable
+ * accounts (overage accrues instead of hard-stopping). The initial INSERT
+ * is guarded the same way, so a first send larger than the cap is refused
+ * rather than overshooting.
+ * @returns {number|null} new count after increment, or null if it would exceed the cap
  */
-export async function incrementProSmsUsageIfUnderCap(accountId, monthKey, maxSegments) {
-  const cap = Math.max(0, Number(maxSegments) || 0);
+export async function incrementProSmsUsageIfUnderCap(accountId, monthKey, maxCredits, amount = 1) {
+  const amt = Math.max(1, Math.floor(Number(amount) || 1));
+  const cap = maxCredits === Infinity ? Number.MAX_SAFE_INTEGER : Math.max(0, Number(maxCredits) || 0);
   const res = await getPool().query(
     `INSERT INTO pro_sms_usage (account_id, month_key, sms_count, updated_at)
-     VALUES ($1, $2, 1, NOW())
+     SELECT $1, $2, $4, NOW() WHERE $4 <= $3
      ON CONFLICT (account_id, month_key)
      DO UPDATE SET
-       sms_count = pro_sms_usage.sms_count + 1,
+       sms_count = pro_sms_usage.sms_count + $4,
        updated_at = NOW()
-     WHERE pro_sms_usage.sms_count < $3
+     WHERE pro_sms_usage.sms_count + $4 <= $3
      RETURNING sms_count`,
-    [accountId, monthKey, cap]
+    [accountId, monthKey, cap, amt]
   );
   if (!res.rows.length) return null;
   return Number(res.rows[0].sms_count);
 }
 
-/** Decrement by 1 (floor at 0). Used when Twilio send fails after a reserved segment. */
+/** Decrement by `amount` (floor at 0). Used when Twilio send fails after reserved credits. */
 export async function decrementProSmsUsage(accountId, monthKey, amount = 1) {
   const dec = Math.max(0, Number(amount) || 0);
   if (!dec) return getProSmsUsage(accountId, monthKey);
@@ -1081,6 +1100,57 @@ export async function decrementProSmsUsage(accountId, monthKey, amount = 1) {
     [accountId, monthKey, dec]
   );
   return getProSmsUsage(accountId, monthKey);
+}
+
+// --- Pro SMS overage credits (segments beyond the tier's included credits) ---
+
+/** Accrue unbilled overage credits for a successfully sent message. */
+export async function accrueProSmsOverage(accountId, monthKey, credits) {
+  const amt = Math.max(0, Math.floor(Number(credits) || 0));
+  if (!amt) return getProSmsOverage(accountId, monthKey);
+  const res = await getPool().query(
+    `INSERT INTO pro_sms_overage (account_id, month_key, unbilled_credits, billed_credits, updated_at)
+     VALUES ($1, $2, $3, 0, NOW())
+     ON CONFLICT (account_id, month_key) DO UPDATE
+     SET unbilled_credits = pro_sms_overage.unbilled_credits + $3, updated_at = NOW()
+     RETURNING unbilled_credits, billed_credits`,
+    [accountId, monthKey, amt]
+  );
+  return {
+    unbilledCredits: Number(res.rows[0]?.unbilled_credits || 0),
+    billedCredits: Number(res.rows[0]?.billed_credits || 0)
+  };
+}
+
+export async function getProSmsOverage(accountId, monthKey) {
+  const res = await getPool().query(
+    "SELECT unbilled_credits, billed_credits FROM pro_sms_overage WHERE account_id = $1 AND month_key = $2",
+    [accountId, monthKey]
+  );
+  return {
+    unbilledCredits: Number(res.rows[0]?.unbilled_credits || 0),
+    billedCredits: Number(res.rows[0]?.billed_credits || 0)
+  };
+}
+
+/**
+ * Move `credits` from unbilled to billed after a Stripe invoice item was
+ * created for exactly that many. Guarded so it can never bill more than
+ * accrued. @returns {boolean} true if the move was applied
+ */
+export async function markProSmsOverageBilled(accountId, monthKey, credits) {
+  const amt = Math.max(0, Math.floor(Number(credits) || 0));
+  if (!amt) return false;
+  const res = await getPool().query(
+    `UPDATE pro_sms_overage
+     SET unbilled_credits = unbilled_credits - $3,
+         billed_credits = billed_credits + $3,
+         updated_at = NOW()
+     WHERE account_id = $1 AND month_key = $2 AND unbilled_credits >= $3
+     RETURNING unbilled_credits, billed_credits`,
+    [accountId, monthKey, amt]
+  );
+  return res.rows.length > 0;
 }
 
 // --- Pro campaign SMS send log (per-recipient results) ---

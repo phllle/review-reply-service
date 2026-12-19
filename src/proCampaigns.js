@@ -9,6 +9,10 @@ import { sendCampaignSms, sendProCampaignSms, isCampaignSmsFeatureEnabled, isSms
 import { getCampaignFailureBreakdown } from "./campaignSendLog.js";
 import { getBusiness } from "./businesses.js";
 import { sendCampaignReport } from "./campaignReport.js";
+import { normalizeForSms } from "./smsSegments.js";
+import { billSmsOverage } from "./smsOverageBilling.js";
+
+export const SMS_STOP_FOOTER = " Reply STOP to opt out.";
 
 // Major US events: key, name, and a function (year) -> send date (YYYY-MM-DD)
 const EVENT_RULES = [
@@ -207,15 +211,37 @@ function formatBodyForSms(text) {
   return paragraphs.map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n\n");
 }
 
-/** Turn long message into SMS-friendly text: single line, max length, then " Reply STOP to opt out." */
+/**
+ * Turn long message into SMS-friendly text: single line, max length.
+ * Normalizes typographic characters first (smart quotes, dashes, ellipsis)
+ * so the copy stays GSM-7; truncation uses "..." — a literal "…" would
+ * force UCS-2 encoding and triple the segment count.
+ */
 function toSmsFriendly(longText, maxChars = 280) {
   if (!longText || typeof longText !== "string") return "";
-  const oneLine = longText.replace(/\s+/g, " ").trim();
+  const oneLine = normalizeForSms(longText).replace(/\s+/g, " ").trim();
   if (oneLine.length <= maxChars) return oneLine;
   const cut = oneLine.slice(0, maxChars);
   const lastSpace = cut.lastIndexOf(" ");
   const truncated = lastSpace > maxChars * 0.6 ? cut.slice(0, lastSpace) : cut;
-  return truncated.replace(/\s+$/, "") + "…";
+  return truncated.replace(/\s+$/, "") + "...";
+}
+
+/** Personalize campaign copy for one recipient ({{offer}}, then {{first_name}}/{{name}}). */
+export function personalizeCampaignMessage(messageText, offerText, firstName) {
+  return (messageText || "")
+    .replace(/\{\{offer\}\}/gi, offerText || "")
+    .replace(/\{\{first_name\}\}/gi, firstName || "there")
+    .replace(/\{\{name\}\}/gi, firstName || "there");
+}
+
+/**
+ * Render the exact SMS body a campaign send uses for already-personalized
+ * copy: formatted, normalized, truncated to 160 chars, STOP footer appended.
+ * The pre-send quote renders through this same path so quote == send.
+ */
+export function buildCampaignSmsBody(personalizedText) {
+  return toSmsFriendly(formatBodyForSms(personalizedText), 160) + SMS_STOP_FOOTER;
 }
 
 /** Send birthday emails for one business (called by scheduler). Optional asOfDate (YYYY-MM-DD) for testing. */
@@ -251,8 +277,7 @@ export async function sendBirthdayCampaignsForAccount(accountId, logger = consol
         logger?.info?.({ accountId, email: c.email }, "Birthday email sent");
       }
       if (sendSms && c.phone && isSmsConfigured()) {
-        const footer = " Reply STOP to opt out.";
-        const fullSmsBody = toSmsFriendly(formatBodyForSms(body), 160) + footer;
+        const fullSmsBody = buildCampaignSmsBody(body);
         try {
           const ok = await sendProCampaignSms(accountId, c.phone, fullSmsBody, logger, {
             campaignKind: "birthday",
@@ -271,6 +296,7 @@ export async function sendBirthdayCampaignsForAccount(accountId, logger = consol
       logger?.error?.({ err, accountId, email: c.email }, "Birthday email failed");
     }
   }
+  await billSmsOverage({ accountId, business, logger });
   return { sent };
 }
 
@@ -290,18 +316,16 @@ export async function sendEventCampaignForAccount(accountId, eventKey, eventYear
   const eventName = eventRule ? eventRule.name : eventKey.replace(/_/g, " ");
   const businessName = business.name || "This business";
   const replyTo = business.contact?.match(/\S+@\S+/) ? business.contact : undefined;
-  const body = (campaign.messageText || "").replace(/\{\{offer\}\}/gi, campaign.offerText || "");
   const subject = `${businessName} – ${eventName}`;
   const campaignId = `${eventKey}:${eventYear}`;
   const runStartedAt = new Date();
   let sent = 0;
-  const stats = { contactsTotal: contacts.length, emailSent: 0, smsSent: 0, smsAttempted: 0, smsFailed: 0 };
+  const stats = { contactsTotal: contacts.length, emailSent: 0, smsSent: 0, smsAttempted: 0, smsFailed: 0, smsCreditsUsed: 0, overageCredits: 0 };
   const sendEmail = campaign.sendEmail !== false;
   const sendSms = campaign.sendSms !== false && isCampaignSmsFeatureEnabled();
-  const footer = " Reply STOP to opt out.";
   for (const c of contacts) {
     try {
-      const personalized = body.replace(/\{\{first_name\}\}/gi, c.firstName || "there");
+      const personalized = personalizeCampaignMessage(campaign.messageText, campaign.offerText, c.firstName);
       if (sendEmail && c.email) {
         await sendCampaignEmail({ to: c.email, subject, bodyContent: personalized, businessName, accountId, replyTo });
         sent++;
@@ -309,12 +333,13 @@ export async function sendEventCampaignForAccount(accountId, eventKey, eventYear
       }
       if (sendSms && c.phone && isSmsConfigured()) {
         stats.smsAttempted++;
-        const smsBody = toSmsFriendly(formatBodyForSms(personalized), 160) + footer;
+        const smsBody = buildCampaignSmsBody(personalized);
         try {
           const ok = await sendProCampaignSms(accountId, c.phone, smsBody, logger, {
             campaignKind: "event",
             campaignId,
-            contactId: c.id ?? null
+            contactId: c.id ?? null,
+            stats
           });
           if (ok) {
             sent++;
@@ -334,6 +359,7 @@ export async function sendEventCampaignForAccount(accountId, eventKey, eventYear
   }
   await db.markProEventCampaignSent(accountId, eventKey, eventYear);
   logger?.info?.({ accountId, eventKey, sent }, "Event campaign sent");
+  await billSmsOverage({ accountId, business, logger });
   const failureBreakdown = stats.smsFailed > 0
     ? await getCampaignFailureBreakdown({ accountId, campaignKind: "event", campaignId, since: runStartedAt }, logger)
     : null;
@@ -365,7 +391,6 @@ export async function sendProEventCampaignTest(accountId, eventKey, eventYear, o
   const emailBody = emailIntro + personalized;
   const sendEmail = campaign.sendEmail !== false;
   const sendSms = campaign.sendSms !== false;
-  const footer = " Reply STOP to opt out.";
   let emailSent = false;
   let smsSent = false;
   const emailTo = (testEmail || "").trim();
@@ -395,7 +420,7 @@ export async function sendProEventCampaignTest(accountId, eventKey, eventYear, o
         );
       }
     } else {
-      const smsBody = toSmsFriendly("(TEST)\n\n" + formatBodyForSms(personalized), 160) + footer;
+      const smsBody = buildCampaignSmsBody("(TEST)\n\n" + personalized);
       try {
         await sendCampaignSms(phoneTo, smsBody, { bypassCampaignSmsEnabled: true });
         smsSent = true;
@@ -423,14 +448,13 @@ export async function sendOneOffCampaign(id, accountId, subject, body, logger = 
   const replyTo = business.contact?.match(/\S+@\S+/) ? business.contact : undefined;
   const sendEmail = campaignRow.send_email !== false;
   const sendSms = campaignRow.send_sms !== false && isCampaignSmsFeatureEnabled();
-  const footer = " Reply STOP to opt out.";
   const campaignId = id != null ? String(id) : null;
   const runStartedAt = new Date();
   let sent = 0;
-  const stats = { contactsTotal: contacts.length, emailSent: 0, smsSent: 0, smsAttempted: 0, smsFailed: 0 };
+  const stats = { contactsTotal: contacts.length, emailSent: 0, smsSent: 0, smsAttempted: 0, smsFailed: 0, smsCreditsUsed: 0, overageCredits: 0 };
   for (const c of contacts) {
     try {
-      const personalized = (body || "").replace(/\{\{first_name\}\}/gi, c.firstName || "there");
+      const personalized = personalizeCampaignMessage(body, "", c.firstName);
       if (sendEmail && c.email) {
         await sendCampaignEmail({ to: c.email, subject, bodyContent: personalized, businessName, accountId, replyTo });
         sent++;
@@ -438,12 +462,13 @@ export async function sendOneOffCampaign(id, accountId, subject, body, logger = 
       }
       if (sendSms && c.phone && isSmsConfigured()) {
         stats.smsAttempted++;
-        const smsBody = toSmsFriendly(formatBodyForSms(personalized), 160) + footer;
+        const smsBody = buildCampaignSmsBody(personalized);
         try {
           const ok = await sendProCampaignSms(accountId, c.phone, smsBody, logger, {
             campaignKind: "one_off",
             campaignId,
-            contactId: c.id ?? null
+            contactId: c.id ?? null,
+            stats
           });
           if (ok) {
             sent++;
@@ -463,6 +488,7 @@ export async function sendOneOffCampaign(id, accountId, subject, body, logger = 
   }
   await db.markProOneOffCampaignSent(id);
   logger?.info?.({ accountId, id, sent }, "One-off campaign sent");
+  await billSmsOverage({ accountId, business, logger });
   const failureBreakdown = stats.smsFailed > 0
     ? await getCampaignFailureBreakdown({ accountId, campaignKind: "one_off", campaignId, since: runStartedAt }, logger)
     : null;
