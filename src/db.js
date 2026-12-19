@@ -413,20 +413,6 @@ async function initSchema() {
       PRIMARY KEY (account_id, month_key)
     );
   `);
-  // SMS overage credits (segments beyond the tier's included credits) accrued
-  // per account/month. unbilled_credits waits for a Stripe invoice item;
-  // billed_credits is the cumulative total already invoiced that month and
-  // anchors the Stripe idempotency key so a retry cannot double-bill.
-  await client.query(`
-    CREATE TABLE IF NOT EXISTS pro_sms_overage (
-      account_id TEXT NOT NULL,
-      month_key TEXT NOT NULL,
-      unbilled_credits INTEGER NOT NULL DEFAULT 0,
-      billed_credits INTEGER NOT NULL DEFAULT 0,
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      PRIMARY KEY (account_id, month_key)
-    );
-  `);
   // Per-recipient campaign SMS send log: one row per attempted send so a
   // campaign's failures can be broken down by Twilio error code / category
   // (and, later, retried). campaign_id is the one-off campaign id, or
@@ -1024,6 +1010,56 @@ export async function markProOneOffCampaignSent(id) {
   await getPool().query("UPDATE pro_one_off_campaigns SET status = 'sent' WHERE id = $1", [id]);
 }
 
+function mapProOneOffCampaignRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    accountId: row.account_id,
+    sendDate: row.send_date,
+    subject: row.subject,
+    sendEmail: row.send_email !== false,
+    sendSms: row.send_sms !== false,
+    status: row.status,
+    createdAt: row.created_at
+  };
+}
+
+/**
+ * Scheduled one-off campaigns for an account, soonest first. `runQuery` is
+ * injectable for tests (no Postgres in the test env); production uses the pool.
+ */
+export async function listScheduledProOneOffCampaigns(accountId, runQuery = null) {
+  const query = runQuery || ((text, params) => getPool().query(text, params));
+  const res = await query(
+    `SELECT id, account_id, send_date::text AS send_date, subject, send_email, send_sms, status, created_at
+     FROM pro_one_off_campaigns
+     WHERE account_id = $1 AND status = 'scheduled'
+     ORDER BY send_date ASC, id ASC`,
+    [accountId]
+  );
+  return res.rows.map(mapProOneOffCampaignRow);
+}
+
+/**
+ * Cancel a scheduled one-off campaign. Atomic: the UPDATE only lands while
+ * the row is still 'scheduled' and belongs to the account, so a campaign the
+ * hourly scheduler has already sent (or another account's campaign) is
+ * untouched. Returns the cancelled row, or null if nothing was cancellable.
+ * Note the mid-send race: if the scheduler already picked the row up and is
+ * sending, cancel can still flip status before markProOneOffCampaignSent
+ * overwrites it to 'sent' — messages already going out cannot be recalled.
+ */
+export async function cancelProOneOffCampaign(id, accountId, runQuery = null) {
+  const query = runQuery || ((text, params) => getPool().query(text, params));
+  const res = await query(
+    `UPDATE pro_one_off_campaigns SET status = 'cancelled'
+     WHERE id = $1 AND account_id = $2 AND status = 'scheduled'
+     RETURNING id, account_id, send_date::text AS send_date, subject, send_email, send_sms, status, created_at`,
+    [id, accountId]
+  );
+  return mapProOneOffCampaignRow(res.rows[0] || null);
+}
+
 // --- Pro contacts for sending (have email and/or phone, not unsubscribed) ---
 export async function getProContactsForSending(accountId) {
   const res = await getPool().query(
@@ -1065,32 +1101,27 @@ export async function incrementProSmsUsage(accountId, monthKey, amount = 1) {
 }
 
 /**
- * Atomically reserve `amount` SMS credits (segments) only if the resulting
- * count stays within maxCredits. Pass maxCredits = Infinity for billable
- * accounts (overage accrues instead of hard-stopping). The initial INSERT
- * is guarded the same way, so a first send larger than the cap is refused
- * rather than overshooting.
- * @returns {number|null} new count after increment, or null if it would exceed the cap
+ * Atomically add one SMS segment only if current count is strictly below maxSegments.
+ * @returns {number|null} new count after increment, or null if cap already reached
  */
-export async function incrementProSmsUsageIfUnderCap(accountId, monthKey, maxCredits, amount = 1) {
-  const amt = Math.max(1, Math.floor(Number(amount) || 1));
-  const cap = maxCredits === Infinity ? Number.MAX_SAFE_INTEGER : Math.max(0, Number(maxCredits) || 0);
+export async function incrementProSmsUsageIfUnderCap(accountId, monthKey, maxSegments) {
+  const cap = Math.max(0, Number(maxSegments) || 0);
   const res = await getPool().query(
     `INSERT INTO pro_sms_usage (account_id, month_key, sms_count, updated_at)
-     SELECT $1, $2, $4, NOW() WHERE $4 <= $3
+     VALUES ($1, $2, 1, NOW())
      ON CONFLICT (account_id, month_key)
      DO UPDATE SET
-       sms_count = pro_sms_usage.sms_count + $4,
+       sms_count = pro_sms_usage.sms_count + 1,
        updated_at = NOW()
-     WHERE pro_sms_usage.sms_count + $4 <= $3
+     WHERE pro_sms_usage.sms_count < $3
      RETURNING sms_count`,
-    [accountId, monthKey, cap, amt]
+    [accountId, monthKey, cap]
   );
   if (!res.rows.length) return null;
   return Number(res.rows[0].sms_count);
 }
 
-/** Decrement by `amount` (floor at 0). Used when Twilio send fails after reserved credits. */
+/** Decrement by 1 (floor at 0). Used when Twilio send fails after a reserved segment. */
 export async function decrementProSmsUsage(accountId, monthKey, amount = 1) {
   const dec = Math.max(0, Number(amount) || 0);
   if (!dec) return getProSmsUsage(accountId, monthKey);
@@ -1100,57 +1131,6 @@ export async function decrementProSmsUsage(accountId, monthKey, amount = 1) {
     [accountId, monthKey, dec]
   );
   return getProSmsUsage(accountId, monthKey);
-}
-
-// --- Pro SMS overage credits (segments beyond the tier's included credits) ---
-
-/** Accrue unbilled overage credits for a successfully sent message. */
-export async function accrueProSmsOverage(accountId, monthKey, credits) {
-  const amt = Math.max(0, Math.floor(Number(credits) || 0));
-  if (!amt) return getProSmsOverage(accountId, monthKey);
-  const res = await getPool().query(
-    `INSERT INTO pro_sms_overage (account_id, month_key, unbilled_credits, billed_credits, updated_at)
-     VALUES ($1, $2, $3, 0, NOW())
-     ON CONFLICT (account_id, month_key) DO UPDATE
-     SET unbilled_credits = pro_sms_overage.unbilled_credits + $3, updated_at = NOW()
-     RETURNING unbilled_credits, billed_credits`,
-    [accountId, monthKey, amt]
-  );
-  return {
-    unbilledCredits: Number(res.rows[0]?.unbilled_credits || 0),
-    billedCredits: Number(res.rows[0]?.billed_credits || 0)
-  };
-}
-
-export async function getProSmsOverage(accountId, monthKey) {
-  const res = await getPool().query(
-    "SELECT unbilled_credits, billed_credits FROM pro_sms_overage WHERE account_id = $1 AND month_key = $2",
-    [accountId, monthKey]
-  );
-  return {
-    unbilledCredits: Number(res.rows[0]?.unbilled_credits || 0),
-    billedCredits: Number(res.rows[0]?.billed_credits || 0)
-  };
-}
-
-/**
- * Move `credits` from unbilled to billed after a Stripe invoice item was
- * created for exactly that many. Guarded so it can never bill more than
- * accrued. @returns {boolean} true if the move was applied
- */
-export async function markProSmsOverageBilled(accountId, monthKey, credits) {
-  const amt = Math.max(0, Math.floor(Number(credits) || 0));
-  if (!amt) return false;
-  const res = await getPool().query(
-    `UPDATE pro_sms_overage
-     SET unbilled_credits = unbilled_credits - $3,
-         billed_credits = billed_credits + $3,
-         updated_at = NOW()
-     WHERE account_id = $1 AND month_key = $2 AND unbilled_credits >= $3
-     RETURNING unbilled_credits, billed_credits`,
-    [accountId, monthKey, amt]
-  );
-  return res.rows.length > 0;
 }
 
 // --- Pro campaign SMS send log (per-recipient results) ---
