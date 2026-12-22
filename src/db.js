@@ -457,6 +457,29 @@ async function initSchema() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
+  // Sample-replies funnel leads: one row per previewed place (email filled
+  // in at unlock). reviews_snapshot doubles as the per-place cache.
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS sample_leads (
+      id BIGSERIAL PRIMARY KEY,
+      place_id TEXT NOT NULL UNIQUE,
+      business_name TEXT,
+      business_address TEXT,
+      email TEXT,
+      reviews_snapshot JSONB,
+      snapshot_at TIMESTAMPTZ,
+      ga_client_id TEXT,
+      gclid TEXT,
+      utm_source TEXT,
+      utm_medium TEXT,
+      utm_campaign TEXT,
+      landing_page TEXT,
+      converted_account_id TEXT,
+      unlock_email_sent_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
 }
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
@@ -1438,4 +1461,75 @@ export async function getReviewRequestStats(accountId, monthKey) {
     total: Number(totalRes.rows[0]?.n || 0),
     thisMonth: Number(monthRes.rows[0]?.n || 0)
   };
+}
+
+// --- Sample-replies funnel leads ---
+
+export async function getSampleLeadByPlace(placeId) {
+  const res = await getPool().query(
+    "SELECT * FROM sample_leads WHERE place_id = $1",
+    [placeId]
+  );
+  return res.rows[0] || null;
+}
+
+/**
+ * Store (or refresh) the generated snapshot for a place. First-touch
+ * attribution is kept: existing attribution columns are not overwritten.
+ */
+export async function upsertSampleSnapshot({ placeId, businessName, businessAddress, snapshot, attribution }) {
+  const a = attribution || {};
+  const res = await getPool().query(
+    `INSERT INTO sample_leads
+       (place_id, business_name, business_address, reviews_snapshot, snapshot_at,
+        ga_client_id, gclid, utm_source, utm_medium, utm_campaign, landing_page)
+     VALUES ($1, $2, $3, $4, NOW(), $5, $6, $7, $8, $9, $10)
+     ON CONFLICT (place_id) DO UPDATE SET
+       business_name = EXCLUDED.business_name,
+       business_address = EXCLUDED.business_address,
+       reviews_snapshot = EXCLUDED.reviews_snapshot,
+       snapshot_at = NOW(),
+       updated_at = NOW()
+     RETURNING *`,
+    [
+      placeId,
+      businessName || null,
+      businessAddress || null,
+      JSON.stringify(snapshot),
+      a.gaClientId || null,
+      a.gclid || null,
+      a.utmSource || null,
+      a.utmMedium || null,
+      a.utmCampaign || null,
+      a.landingPage || null
+    ]
+  );
+  return res.rows[0] || null;
+}
+
+export async function captureSampleLeadEmail(placeId, email) {
+  const res = await getPool().query(
+    `UPDATE sample_leads SET email = $2, updated_at = NOW()
+     WHERE place_id = $1 RETURNING *`,
+    [placeId, email]
+  );
+  return res.rows[0] || null;
+}
+
+export async function markSampleLeadUnlockEmailSent(placeId) {
+  await getPool().query(
+    "UPDATE sample_leads SET unlock_email_sent_at = NOW(), updated_at = NOW() WHERE place_id = $1",
+    [placeId]
+  );
+}
+
+/** Mark a previewed place converted when it connects via OAuth. */
+export async function markSampleLeadConverted(placeId, accountId) {
+  if (!placeId || !accountId) return;
+  await getPool().query(
+    `UPDATE sample_leads
+     SET converted_account_id = $2, updated_at = NOW()
+     WHERE place_id = $1 AND converted_account_id IS NULL`,
+    [placeId, accountId]
+  );
 }

@@ -89,6 +89,7 @@ import { registerReviewFeed } from "./reviewFeed.js";
 import { registerReviewRequests } from "./reviewRequests.js";
 import { registerReviewWidget, ensureWidgetToken } from "./reviewWidget.js";
 import { registerReviewCard } from "./reviewCard.js";
+import { registerSampleRepliesRoutes } from "./sampleReplies.js";
 import { renderProPage, proScript } from "./views/proPage.js";
 import { escapeHtml, darkShellHtml } from "./views/shell.js";
 import {
@@ -137,6 +138,28 @@ const aiCampaignLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many AI or campaign requests. Try again later." }
+});
+// Sample-replies funnel: unauthenticated and spends Places + Claude money.
+const sampleAutocompleteLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many lookups. Try again later." }
+});
+const sampleGenerateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many sample previews. Try again later." }
+});
+const sampleUnlockLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many unlock attempts. Try again later." }
 });
 
 function getTwilioWebhookUrl(req) {
@@ -381,6 +404,11 @@ registerReviewFeed(app);
 registerReviewRequests(app);
 registerReviewWidget(app);
 registerReviewCard(app);
+registerSampleRepliesRoutes(app, {
+  autocompleteLimiter: sampleAutocompleteLimiter,
+  generateLimiter: sampleGenerateLimiter,
+  unlockLimiter: sampleUnlockLimiter
+});
 
 const proUpload = multer({
   storage: multer.memoryStorage(),
@@ -2486,6 +2514,10 @@ app.get("/auth/google/callback", authRouteLimiter, async (req, res, next) => {
         ...(isNewAccount ? { previewUntil: previewUntilFrom(new Date()) } : {}),
         signupEmail: ownerEmail
       });
+      // Sample-replies funnel: mark the preview lead converted (place match).
+      if (c.placeId && db.useDb()) {
+        db.markSampleLeadConverted(c.placeId, c.accountId).catch(() => {});
+      }
       if (ownerEmail) {
         try {
           await setNotificationEmailIfEmpty(c.accountId, ownerEmail);

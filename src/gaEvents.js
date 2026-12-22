@@ -148,3 +148,27 @@ export function fireConnectStarted(attribution, opts = {}) {
     : null;
   return sendGaEvent({ ...opts, business, name: "connect_started" });
 }
+
+/**
+ * Sample-replies funnel: samples generated and shown pre-OAuth.
+ * Intermediate conversion between page_view and connect_started.
+ */
+export function fireSamplePreviewGenerated(attribution, { placeId = null, reviewsShown = null, ...opts } = {}) {
+  const business = attribution
+    ? { gaClientId: attribution.gaClientId || null, gclid: attribution.gclid || null }
+    : null;
+  const params = {};
+  if (placeId) params.place_id = String(placeId);
+  if (typeof reviewsShown === "number") params.reviews_shown = reviewsShown;
+  return sendGaEvent({ ...opts, business, name: "sample_preview_generated", params });
+}
+
+/** Sample-replies funnel: email unlock submitted. */
+export function fireSampleLeadCaptured(attribution, { placeId = null, ...opts } = {}) {
+  const business = attribution
+    ? { gaClientId: attribution.gaClientId || null, gclid: attribution.gclid || null }
+    : null;
+  const params = {};
+  if (placeId) params.place_id = String(placeId);
+  return sendGaEvent({ ...opts, business, name: "sample_lead_captured", params });
+}
