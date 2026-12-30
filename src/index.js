@@ -35,6 +35,7 @@ import {
   getAccountIdByStripeCustomerId,
   isGratisAccount,
   adminBusinessView,
+  shouldBlockAutoReplyEnable,
   setNotificationEmailIfEmpty,
   getBusinessByPlaceId,
   getBusinessByLocationId
@@ -2983,20 +2984,15 @@ app.patch("/businesses/:accountId", async (req, res, next) => {
     const nextGratis =
       isGratisAccount(accountId) ||
       (admin && typeof gratisAccess === "boolean" ? !!gratisAccess : !!existing.gratisAccess);
-    if (autoReplyEnabled === true) {
-      const trialEnded =
-        existing.trialEndsAt && new Date(existing.trialEndsAt) < new Date();
-      if (
-        trialEnded &&
-        !existing.subscribedAt &&
-        !nextGratis &&
-        !nextIsPro
-      ) {
-        return res.status(403).json({
-          error: "Trial ended. Subscribe to re-enable auto-reply.",
-          code: "TRIAL_ENDED"
-        });
-      }
+    // Block only ENABLING auto-reply after trial end. Admin saves always
+    // carry the row's current autoReplyEnabled, so blocking "true" outright
+    // deadlocked unticking Gratis (that save has nextGratis false). Keeping
+    // it on is harmless: canAutoReply() gates the scheduler.
+    if (shouldBlockAutoReplyEnable({ existing, autoReplyEnabled, nextGratis, nextIsPro })) {
+      return res.status(403).json({
+        error: "Trial ended. Subscribe to re-enable auto-reply.",
+        code: "TRIAL_ENDED"
+      });
     }
     const proPatch = {};
     if (admin && typeof isPro === "boolean") proPatch.isPro = !!isPro;

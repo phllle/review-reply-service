@@ -34,6 +34,23 @@ export function adminBusinessView(b, isGratis = isGratisAccount) {
   };
 }
 
+/**
+ * Pure: should a PATCH /businesses save be rejected with TRIAL_ENDED?
+ * Only ENABLING auto-reply (false -> true) is blocked for an expired-trial
+ * business with no subscription, no resulting Gratis, and no resulting Pro.
+ * Saves that merely keep auto-reply on (Admin always sends the row's current
+ * checkbox state) or edit other fields must pass — otherwise unticking
+ * Gratis itself deadlocks, since that save carries autoReplyEnabled: true
+ * with nextGratis false. Ending complimentary leaves autoReplyEnabled true
+ * in the DB; canAutoReply() is what stops the scheduler serving them.
+ */
+export function shouldBlockAutoReplyEnable({ existing, autoReplyEnabled, nextGratis, nextIsPro, now = new Date() }) {
+  if (autoReplyEnabled !== true) return false;
+  if (existing.autoReplyEnabled === true) return false; // keeping it on, not enabling
+  const trialEnded = existing.trialEndsAt && new Date(existing.trialEndsAt) < now;
+  return !!(trialEnded && !existing.subscribedAt && !nextGratis && !nextIsPro);
+}
+
 function getTrialEndsAtForNewBusiness() {
   const d = new Date();
   d.setUTCDate(d.getUTCDate() + 30);
