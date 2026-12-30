@@ -34,6 +34,7 @@ import {
   upsertBusiness,
   getAccountIdByStripeCustomerId,
   isGratisAccount,
+  adminBusinessView,
   setNotificationEmailIfEmpty,
   getBusinessByPlaceId,
   getBusinessByLocationId
@@ -2908,10 +2909,9 @@ app.get("/businesses", async (req, res, next) => {
   try {
     if (isValidAdminRequest(req)) {
       const list = await getAllBusinesses();
-      const businesses = Object.values(list).map((b) => ({
-        ...b,
-        gratisAccess: isGratisAccount(b.accountId) || !!b.gratisAccess
-      }));
+      // Stored Gratis flag and env-granted complimentary stay separate so the
+      // Admin checkbox reflects what Save persists (see adminBusinessView).
+      const businesses = Object.values(list).map((b) => adminBusinessView(b));
       return res.json(businesses);
     }
     const sessionAccount = readSessionAccountId(req);
