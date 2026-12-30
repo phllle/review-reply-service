@@ -19,6 +19,21 @@ export function isGratisAccount(accountId) {
   return ids.has(String(accountId).trim());
 }
 
+/**
+ * Admin-list view of a business. `gratisAccess` is the STORED per-business
+ * flag only (what the Admin Gratis checkbox edits); env-granted complimentary
+ * access (REPLYR_GRATIS_ACCOUNT_IDS) is reported separately as `gratisEnv`.
+ * Merging the two made unticking Gratis appear not to persist on refresh for
+ * env-listed accounts. Pure; `isGratis` injectable for tests.
+ */
+export function adminBusinessView(b, isGratis = isGratisAccount) {
+  return {
+    ...b,
+    gratisAccess: !!b.gratisAccess,
+    gratisEnv: !!isGratis(b.accountId)
+  };
+}
+
 function getTrialEndsAtForNewBusiness() {
   const d = new Date();
   d.setUTCDate(d.getUTCDate() + 30);

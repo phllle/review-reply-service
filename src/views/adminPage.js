@@ -102,6 +102,7 @@ export function renderAdminPage() {
     .status-expired { background: rgba(255,107,107,0.15); color: var(--danger); }
     .status-gratis { background: rgba(110,231,163,0.15); color: #6ee7a3; }
     .status-pro { background: rgba(124,106,247,0.18); color: #a099f7; }
+    .gratis-env { font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #6ee7a3; border: 1px solid rgba(110,231,163,0.4); border-radius: 999px; padding: 1px 6px; vertical-align: middle; cursor: help; }
     .loading { color: var(--muted); padding: 32px 4px; text-align: center; font-size: 14px; }
   </style>
 </head>
@@ -164,7 +165,7 @@ function escapeHtml(s) { const d = document.createElement("div"); d.textContent 
 function escapeAttr(s) { return escapeHtml(s).replace(/"/g, "&quot;"); }
 function getStatus(b) {
   if (b.subscribedAt) return { status: "subscribed", label: "Subscribed", className: "status-subscribed" };
-  if (b.gratisAccess) return { status: "gratis", label: "Complimentary", className: "status-gratis" };
+  if (b.gratisAccess || b.gratisEnv) return { status: "gratis", label: "Complimentary", className: "status-gratis" };
   if (b.isPro) return { status: "pro", label: "Pro", className: "status-pro" };
   if (b.trialEndsAt && new Date(b.trialEndsAt) < new Date()) return { status: "expired", label: "Expired", className: "status-expired" };
   return { status: "trial", label: "Trial", className: "status-trial" };
@@ -205,7 +206,7 @@ async function load() {
           "<td>" + escapeHtml(trialEndStr) + "</td>" +
           "<td><span class=\\"" + s.className + "\\">" + escapeHtml(s.label) + "</span></td>" +
           "<td><input type=\\"checkbox\\" " + (b.isPro ? "checked" : "") + " data-field=\\"isPro\\" title=\\"Pro (campaigns, CSV)\\"></td>" +
-          "<td><input type=\\"checkbox\\" " + (b.gratisAccess ? "checked" : "") + " data-field=\\"gratisAccess\\" title=\\"Gratis: complimentary BASE Replyr — auto-reply only, no Pro features\\"></td>" +
+          "<td><input type=\\"checkbox\\" " + (b.gratisAccess ? "checked" : "") + " data-field=\\"gratisAccess\\" title=\\"Gratis: complimentary BASE Replyr — auto-reply only, no Pro features\\">" + (b.gratisEnv ? " <span class=\\"gratis-env\\" title=\\"Complimentary via REPLYR_GRATIS_ACCOUNT_IDS env list — unticking Gratis won't end it until the account is removed from that env var\\">env</span>" : "") + "</td>" +
           "<td><select data-field=\\"proTier\\" title=\\"Replyr Pro tier: included SMS credits/mo, then 3¢/credit overage\\">" + proTierSelectInnerHtml(tier) + "</select></td>" +
           "<td><input type=\\"checkbox\\" " + (b.autoReplyEnabled ? "checked" : "") + " data-field=\\"autoReplyEnabled\\"></td>" +
           "<td><input type=\\"number\\" min=\\"1\\" value=\\""
